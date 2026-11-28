@@ -46,5 +46,5 @@ Interactive OpenAPI/Swagger documentation is served at `/docs` and ReDoc at `/re
 
 ### Super Admin (`/admin`)
 - `GET /admin/overview` (`SUPER_ADMIN`) — System-wide counts, revenue, DB & payment mode health.
-- `GET /admin/shops`, `PATCH /admin/shops/{shop_id}/status`, `PATCH /admin/shops/{shop_id}/subscription` (`SUPER_ADMIN`).
+- `GET /admin/shops`, `PATCH /admin/shops/{shop_id}/status`, `PATCH /admin/shops/{shop_id}/subscription`, `DELETE /admin/shops/{shop_id}` (`SUPER_ADMIN`).
 - `GET /admin/devices`, `GET /admin/errors`, `GET /admin/audit-logs`, `POST /admin/retention/cleanup` (`SUPER_ADMIN`).

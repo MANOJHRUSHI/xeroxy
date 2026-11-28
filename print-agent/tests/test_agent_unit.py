@@ -91,6 +91,7 @@ def test_windows_spooler_backend_enumeration_and_mocked_gdi(tmp_path):
         patch("agent.printer_manager.win32ui.CreateDC", return_value=mock_dc),
         patch("agent.printer_manager.ImageWin.Dib") as mock_dib,
     ):
+        assert backend.resolve_printer("mock hp printer") == "Mock HP Printer"
         res = backend.print_images(
             job_code="JOB-WIN-1",
             printer_name="Mock HP Printer",

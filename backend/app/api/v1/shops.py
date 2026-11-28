@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.models.shop import QRCode, Shop, ShopPricing
 from app.schemas.shop import PricingResponse, PublicShopResponse
-from app.services.qr_service import generate_shop_qr_png
+from app.services.qr_service import build_shop_customer_url, generate_shop_qr_png
 
 router = APIRouter(prefix="/shops", tags=["Shops & QR"])
 
@@ -54,7 +54,13 @@ def download_shop_qr(shop_code: str, db: Session = Depends(get_db)):
 
     qr_record = db.scalar(select(QRCode).where(QRCode.shop_id == shop.id))
     qr_path = Path(qr_record.image_path) if qr_record else None
-    if not qr_record or not qr_path or not qr_path.exists():
+    expected_url = build_shop_customer_url(shop.shop_code)
+    if (
+        not qr_record
+        or qr_record.target_url != expected_url
+        or not qr_path
+        or not qr_path.exists()
+    ):
         target_url, new_path = generate_shop_qr_png(shop.shop_code)
         if qr_record:
             qr_record.target_url = target_url

@@ -1,4 +1,5 @@
 from decimal import Decimal
+from pathlib import Path
 from typing import List
 import uuid
 
@@ -13,9 +14,9 @@ from app.db.session import get_db
 from app.models.audit import AuditLog
 from app.models.device import Device
 from app.models.enums import DeviceStatus, JobStatus, PaymentStatus, SubscriptionStatus, UserRole
-from app.models.job import PrintJob
+from app.models.job import PrintJob, PrintJobItem
 from app.models.payment import Payment
-from app.models.shop import Shop, Subscription
+from app.models.shop import QRCode, Shop, ShopStaff, Subscription
 from app.models.user import User
 from app.schemas.dashboard import (
     AdminDeviceItem,
@@ -213,6 +214,70 @@ def update_shop_subscription(
         job_count=job_count,
         created_at=shop.created_at,
     )
+
+
+@router.delete("/shops/{shop_id}", status_code=status.HTTP_200_OK)
+def delete_shop(
+    shop_id: uuid.UUID,
+    admin_user: User = Depends(require_roles(UserRole.SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    shop = db.scalar(select(Shop).where(Shop.id == shop_id))
+    if not shop:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shop not found.")
+
+    shop_code = shop.shop_code
+    shop_name = shop.name
+    owner_id = shop.owner_id
+
+    # Delete uploaded PDF files and QR image belonging to this shop
+    items = db.scalars(select(PrintJobItem).where(PrintJobItem.shop_id == shop.id)).all()
+    for item in items:
+        p = Path(item.storage_path)
+        if p.exists() and p.is_file():
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    qr = db.scalar(select(QRCode).where(QRCode.shop_id == shop.id))
+    if qr:
+        qp = Path(qr.image_path)
+        if qp.exists() and qp.is_file():
+            try:
+                qp.unlink()
+            except OSError:
+                pass
+
+    staff_user_ids = db.scalars(
+        select(ShopStaff.user_id).where(ShopStaff.shop_id == shop.id)
+    ).all()
+
+    db.delete(shop)
+    db.flush()
+
+    for staff_uid in staff_user_ids:
+        staff_user = db.scalar(select(User).where(User.id == staff_uid, User.role == UserRole.STAFF))
+        if staff_user:
+            db.delete(staff_user)
+
+    other_shop = db.scalar(select(Shop).where(Shop.owner_id == owner_id))
+    if not other_shop:
+        owner_user = db.scalar(
+            select(User).where(User.id == owner_id, User.role == UserRole.SHOP_OWNER)
+        )
+        if owner_user:
+            db.delete(owner_user)
+
+    record_audit(
+        db,
+        action="ADMIN_SHOP_DELETE",
+        resource_type="shop",
+        resource_id=str(shop_id),
+        user_id=admin_user.id,
+        metadata={"shop_code": shop_code, "name": shop_name},
+    )
+    db.commit()
+    return {"message": f"Shop {shop_code} ({shop_name}) removed successfully."}
 
 
 @router.get("/devices", response_model=List[AdminDeviceItem])

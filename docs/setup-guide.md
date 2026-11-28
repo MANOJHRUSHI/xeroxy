@@ -11,7 +11,7 @@ Copy `.env.example` to `.env` at the repository root and set a strong `JWT_SECRE
 ## Creating a Super Admin User
 ```powershell
 cd c:\Users\LENOVO\Desktop\xerox\backend
-.\.venv\Scripts\python.exe -c "from app.db.session import get_session_factory; from app.models.user import User; from app.models.enums import UserRole; from app.core.security import hash_password; db=get_session_factory()(); db.add(User(email='admin@smartprint.local', mobile='9999999999', full_name='Super Admin', password_hash=hash_password('AdminPass123!'), role=UserRole.SUPER_ADMIN, is_active=True)); db.commit(); print('Created super admin')"
+.\.venv\Scripts\python.exe -c "from app.db.session import get_session_factory; from app.models.user import User; from app.models.enums import UserRole; from app.core.security import hash_password; db=get_session_factory()(); db.add(User(email='admin@smartprint.com', mobile='9999999999', full_name='Super Admin', password_hash=hash_password('AdminPass123!'), role=UserRole.SUPER_ADMIN, is_active=True)); db.commit(); print('Created super admin')"
 ```
 
 ## Starting Services

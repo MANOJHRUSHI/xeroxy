@@ -128,3 +128,20 @@ def test_owner_and_super_admin_dashboards(client):
     logs = client.get("/api/v1/admin/audit-logs", headers={"Authorization": f"Bearer {admin_token}"})
     assert logs.status_code == 200
     assert len(logs.json()) >= 3
+
+    # Non-admin cannot delete shop
+    assert (
+        client.delete(
+            f"/api/v1/admin/shops/{shop['shop_id']}",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ).status_code
+        == 403
+    )
+
+    # Super Admin can remove shop cleanly
+    deleted = client.delete(
+        f"/api/v1/admin/shops/{shop['shop_id']}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert deleted.status_code == 200
+    assert client.get("/api/v1/admin/shops", headers={"Authorization": f"Bearer {admin_token}"}).json() == []

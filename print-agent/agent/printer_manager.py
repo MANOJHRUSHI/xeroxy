@@ -126,8 +126,13 @@ class WindowsSpoolerBackend(BasePrinterBackend):
 
     def resolve_printer(self, preferred: Optional[str]) -> str:
         available = self.list_printers()
-        if preferred and preferred in available:
-            return preferred
+        if preferred:
+            if preferred in available:
+                return preferred
+            lower_map = {name.lower(): name for name in available}
+            matched = lower_map.get(preferred.strip().lower())
+            if matched:
+                return matched
         try:
             default_name = win32print.GetDefaultPrinter()
             if default_name:

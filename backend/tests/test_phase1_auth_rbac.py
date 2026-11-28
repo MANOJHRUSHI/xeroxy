@@ -115,7 +115,7 @@ def test_super_admin_access_control(client):
     SessionLocal = get_session_factory()
     with SessionLocal() as db:
         admin = User(
-            email="superadmin@example.com",
+            email="superadmin@smartprint.local",
             mobile="9999999999",
             full_name="Platform Admin",
             password_hash=hash_password("SuperAdmin123!"),
@@ -127,7 +127,7 @@ def test_super_admin_access_control(client):
 
     login = client.post(
         "/api/v1/auth/login",
-        json={"email": "superadmin@example.com", "password": "SuperAdmin123!"},
+        json={"email": "superadmin@smartprint.local", "password": "SuperAdmin123!"},
     )
     assert login.status_code == 200
     admin_token = login.json()["access_token"]

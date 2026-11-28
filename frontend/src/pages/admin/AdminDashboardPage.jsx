@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { RefreshCw, Trash2 } from "lucide-react";
 import { api, getApiError } from "../../services/api";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { StatusBadge } from "../../components/StatusBadge";
 
 export function AdminDashboardPage() {
@@ -12,6 +13,7 @@ export function AdminDashboardPage() {
   const [logs, setLogs] = useState([]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [shopToDelete, setShopToDelete] = useState(null);
 
   async function loadAll() {
     setError("");
@@ -73,6 +75,19 @@ export function AdminDashboardPage() {
       await loadAll();
     } catch (err) {
       setError(getApiError(err, "Retention cleanup failed."));
+    }
+  }
+
+  async function handleDeleteShop(shop) {
+    setShopToDelete(null);
+    setError("");
+    setNotice("");
+    try {
+      const res = await api.delete(`/admin/shops/${shop.id}`);
+      setNotice(res.data?.message || `Removed ${shop.shop_code}.`);
+      await loadAll();
+    } catch (err) {
+      setError(getApiError(err, "Failed to remove shop."));
     }
   }
 
@@ -166,6 +181,10 @@ export function AdminDashboardPage() {
                       {s.name} <span className="font-mono text-xs text-blue-600">({s.shop_code})</span>
                     </div>
                     <div className="text-xs text-slate-500">{s.email} · {s.mobile}</div>
+                    <div className="text-xs text-slate-400">{s.address}</div>
+                    <div className="mt-1 text-[11px] text-slate-500">
+                      {s.supports_color ? "Color" : "B&W only"} · {s.supports_duplex ? "Duplex" : "Single"} · {s.supports_a3 ? "A3+A4" : "A4"}
+                    </div>
                   </td>
                   <td className="px-4 py-3">
                     <StatusBadge status={s.is_active ? "ACTIVE" : "SUSPENDED"} />
@@ -177,7 +196,7 @@ export function AdminDashboardPage() {
                   <td className="px-4 py-3 text-xs text-slate-600">
                     {s.device_count} device(s) · {s.job_count} job(s)
                   </td>
-                  <td className="px-4 py-3 space-x-2">
+                  <td className="px-4 py-3 space-x-2 whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleShopStatus(s)}
@@ -191,6 +210,13 @@ export function AdminDashboardPage() {
                       className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                     >
                       {s.subscription_status === "ACTIVE" ? "Suspend Sub" : "Activate Sub"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShopToDelete(s)}
+                      className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                    >
+                      Remove
                     </button>
                   </td>
                 </tr>
@@ -272,6 +298,15 @@ export function AdminDashboardPage() {
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(shopToDelete)}
+        title={`Remove Shop ${shopToDelete?.shop_code || ""}?`}
+        message={`This permanently deletes ${shopToDelete?.name || "this shop"}, its owner/staff accounts, devices, QR code, orders, and print jobs.`}
+        confirmLabel="Remove Shop"
+        danger
+        onConfirm={() => handleDeleteShop(shopToDelete)}
+        onCancel={() => setShopToDelete(null)}
+      />
     </div>
   );
 }

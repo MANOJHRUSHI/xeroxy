@@ -30,6 +30,7 @@ from app.schemas.shop import (
 from app.services.audit_service import record_audit
 from app.services.auth_service import create_staff_account
 from app.services.job_queue_service import build_job_detail, manual_update_job_status
+from app.services.qr_service import build_shop_customer_url
 
 router = APIRouter(prefix="/owner", tags=["Shop Owner & Staff"])
 
@@ -190,7 +191,7 @@ def get_owner_shop(
         supports_a3=shop.supports_a3,
         supports_color=shop.supports_color,
         supports_duplex=shop.supports_duplex,
-        qr_target_url=qr.target_url if qr else None,
+        qr_target_url=build_shop_customer_url(shop.shop_code),
         qr_download_url=f"/api/v1/shops/{shop.shop_code}/qr",
         pricing=PricingResponse.model_validate(pricing) if pricing else None,
         created_at=shop.created_at,
