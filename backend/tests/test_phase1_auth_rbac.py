@@ -145,3 +145,51 @@ def test_super_admin_access_control(client):
     )
     assert deactivate.status_code == 200
     assert deactivate.json()["is_active"] is False
+
+
+def test_expired_or_invalid_token_on_optional_vs_protected_routes(client):
+    from datetime import datetime, timedelta, timezone
+    import jwt
+    from app.core.config import get_settings
+
+    shop = _register_shop(client, email="opt_owner@example.com", shop_name="Optional Auth Shop")
+    shop_code = shop["shop_code"]
+
+    settings = get_settings()
+    expired_token = jwt.encode(
+        {
+            "sub": shop["user"]["id"],
+            "role": "SHOP_OWNER",
+            "shop_id": shop["shop_id"],
+            "type": "access",
+            "exp": datetime.now(timezone.utc) - timedelta(minutes=10),
+        },
+        settings.JWT_SECRET_KEY,
+        algorithm=settings.JWT_ALGORITHM,
+    )
+
+    minimal_pdf = (
+        b"%PDF-1.4\n1 0 obj<<>>endobj\n"
+        b"2 0 obj<< /Type /Catalog /Pages 3 0 R >>endobj\n"
+        b"3 0 obj<< /Type /Pages /Kids [4 0 R] /Count 1 >>endobj\n"
+        b"4 0 obj<< /Type /Page /Parent 3 0 R /MediaBox [0 0 200 200] >>endobj\n"
+        b"xref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000028 00000 n \n"
+        b"0000000075 00000 n \n0000000130 00000 n \ntrailer<< /Size 5 /Root 2 0 R >>\n"
+        b"startxref\n200\n%%EOF"
+    )
+
+    for bad_token in (expired_token, "not-a-valid-jwt"):
+        # Public route using get_optional_user must treat bad/expired token as guest
+        pub_resp = client.post(
+            f"/api/v1/customer/shops/{shop_code}/upload-pdf",
+            headers={"Authorization": f"Bearer {bad_token}"},
+            files={"file": ("doc.pdf", minimal_pdf, "application/pdf")},
+        )
+        assert pub_resp.status_code == 201, pub_resp.text
+
+        # Protected route must still return 401
+        prot_resp = client.get(
+            "/api/v1/owner/shop",
+            headers={"Authorization": f"Bearer {bad_token}"},
+        )
+        assert prot_resp.status_code == 401

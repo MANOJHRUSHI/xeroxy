@@ -62,7 +62,10 @@ def get_optional_user(
 ) -> Optional[User]:
     if not credentials:
         return None
-    return get_current_user(credentials=credentials, db=db)
+    try:
+        return get_current_user(credentials=credentials, db=db)
+    except HTTPException:
+        return None
 
 
 def require_roles(*allowed_roles: UserRole) -> Callable[[User], User]:
