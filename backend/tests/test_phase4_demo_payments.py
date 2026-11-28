@@ -301,3 +301,48 @@ def test_expired_or_deleted_upload_blocked_on_order_create_and_payment(client):
         },
     )
     assert pay_deleted.status_code == 410
+
+
+def test_order_status_prefers_header_and_access_logs_redact_query_token(client, caplog):
+    import logging
+
+    shop_code, upload = _setup_shop_and_upload(client)
+    order = _create_order(client, shop_code, upload)
+    token = order["order_access_token"]
+    order_code = order["order_code"]
+
+    # 1. X-Order-Token header succeeds
+    by_x_header = client.get(
+        f"/api/v1/customer/orders/{order_code}",
+        headers={"X-Order-Token": token},
+    )
+    assert by_x_header.status_code == 200
+    assert by_x_header.json()["order_code"] == order_code
+
+    # 2. Authorization Bearer header with order access token also succeeds
+    by_bearer = client.get(
+        f"/api/v1/customer/orders/{order_code}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert by_bearer.status_code == 200
+    assert by_bearer.json()["order_code"] == order_code
+
+    # 3. Deprecated query param fallback still works, and logs redact the token
+    with caplog.at_level(logging.INFO):
+        by_query = client.get(
+            f"/api/v1/customer/orders/{order_code}",
+            params={"order_access_token": token},
+        )
+        assert by_query.status_code == 200
+
+        uvicorn_access = logging.getLogger("uvicorn.access")
+        uvicorn_access.info(
+            '%s - "%s" %d',
+            "127.0.0.1:1234",
+            f"GET /api/v1/customer/orders/{order_code}?order_access_token={token} HTTP/1.1",
+            200,
+        )
+
+    full_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert token not in full_logs
+    assert "order_access_token=[REDACTED]" in full_logs

@@ -214,12 +214,20 @@ def create_customer_order(
 @router.get("/orders/{order_code}", response_model=OrderStatusResponse)
 def get_customer_order_status(
     order_code: str,
-    order_access_token: Optional[str] = Query(default=None),
+    order_access_token: Optional[str] = Query(
+        default=None,
+        deprecated=True,
+        description="Deprecated fallback; pass X-Order-Token or Authorization Bearer header instead.",
+    ),
     x_order_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
     current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
-    token = order_access_token or x_order_token
+    bearer_order_token: Optional[str] = None
+    if authorization and authorization.lower().startswith("bearer "):
+        bearer_order_token = authorization.split(" ", 1)[1].strip() or None
+    token = x_order_token or bearer_order_token or order_access_token
     return fetch_order_status(
         db,
         order_code=order_code,
