@@ -260,3 +260,166 @@ def test_multifile_job_partial_failure_skips_completed_items_on_retry(tmp_path):
     assert downloaded_items == ["item-1", "item-2", "item-2"]
     assert printed_page_counts == [1, 2]
     assert not (dl_dir / "job_progress.json").exists()
+
+
+def test_lock_renewal_runs_periodically_and_stops_printing_when_lock_lost(tmp_path):
+    import hashlib
+    import time
+    import httpx
+    from agent.job_receiver import process_claimed_job
+    from agent.printer_manager import PrintExecutionResult
+
+    pdf1 = _make_pdf(tmp_path / "lock1.pdf", 1)
+    pdf2 = _make_pdf(tmp_path / "lock2.pdf", 1)
+    sha1 = hashlib.sha256(pdf1).hexdigest()
+    sha2 = hashlib.sha256(pdf2).hexdigest()
+    blobs = {"item-a": pdf1, "item-b": pdf2}
+
+    # 1. Background renew-lock runs periodically during slow print and stops once finished
+    renew_calls = {"count": 0}
+    mock_api_ok = MagicMock()
+    mock_api_ok.download_item_pdf.side_effect = (
+        lambda *, job_id, item_id, download_token, destination: (
+            destination.parent.mkdir(parents=True, exist_ok=True),
+            destination.write_bytes(blobs[item_id]),
+            destination,
+        )[-1]
+    )
+
+    def ok_renew(*, job_id):
+        renew_calls["count"] += 1
+        return {"job_id": job_id, "status": "PROCESSING"}
+
+    mock_api_ok.renew_job_lock.side_effect = ok_renew
+
+    mock_printer_slow = MagicMock()
+
+    def slow_print(*, job_code, printer_name, images, color_mode, duplex_mode, paper_size, copies):
+        time.sleep(0.14)
+        return PrintExecutionResult(
+            submitted_status="SUBMITTED_TO_SPOOLER",
+            printer_name="MockPrinter",
+            pages_rendered=len(images),
+            copies=copies,
+            message="Printed slow item",
+            warnings=[],
+        )
+
+    mock_printer_slow.print_images.side_effect = slow_print
+    mock_reporter_ok = MagicMock()
+
+    single_job = {
+        "job_id": "job-renew-1",
+        "job_code": "JOB-RENEW-1",
+        "items": [
+            {
+                "item_id": "item-a",
+                "sha256_hash": sha1,
+                "page_range_spec": "ALL",
+                "color_mode": "BW",
+                "duplex_mode": "SINGLE",
+                "paper_size": "A4",
+                "copies": 1,
+                "download_token": "tok-a",
+            }
+        ],
+    }
+
+    assert (
+        process_claimed_job(
+            api=mock_api_ok,
+            printer=mock_printer_slow,
+            reporter=mock_reporter_ok,
+            job=single_job,
+            download_dir=tmp_path / "dl1",
+            preferred_printer=None,
+            render_dpi=72,
+            lock_renew_interval_seconds=0.04,
+        )
+        is True
+    )
+    count_at_finish = renew_calls["count"]
+    assert count_at_finish >= 2
+    time.sleep(0.08)
+    assert renew_calls["count"] == count_at_finish  # Stopped cleanly after finish
+
+    # 2. If renew-lock reports 409 lock lost, remaining items are NOT printed
+    downloaded_b = []
+    printed_b = []
+    mock_api_lost = MagicMock()
+
+    def dl_lost(*, job_id, item_id, download_token, destination):
+        downloaded_b.append(item_id)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(blobs[item_id])
+        return destination
+
+    mock_api_lost.download_item_pdf.side_effect = dl_lost
+
+    def lost_renew(*, job_id):
+        req = httpx.Request("POST", f"http://localhost/api/v1/agent/jobs/{job_id}/renew-lock")
+        resp = httpx.Response(409, request=req, json={"detail": "Job lock has expired."})
+        raise httpx.HTTPStatusError("Lock lost", request=req, response=resp)
+
+    mock_api_lost.renew_job_lock.side_effect = lost_renew
+
+    mock_printer_lost = MagicMock()
+
+    def print_lost(*, job_code, printer_name, images, color_mode, duplex_mode, paper_size, copies):
+        printed_b.append(job_code)
+        time.sleep(0.12)
+        return PrintExecutionResult(
+            submitted_status="SUBMITTED_TO_SPOOLER",
+            printer_name="MockPrinter",
+            pages_rendered=len(images),
+            copies=copies,
+            message="Printed first item",
+            warnings=[],
+        )
+
+    mock_printer_lost.print_images.side_effect = print_lost
+    mock_reporter_lost = MagicMock()
+
+    two_item_job = {
+        "job_id": "job-renew-2",
+        "job_code": "JOB-RENEW-2",
+        "items": [
+            {
+                "item_id": "item-a",
+                "sha256_hash": sha1,
+                "page_range_spec": "ALL",
+                "color_mode": "BW",
+                "duplex_mode": "SINGLE",
+                "paper_size": "A4",
+                "copies": 1,
+                "download_token": "tok-a",
+            },
+            {
+                "item_id": "item-b",
+                "sha256_hash": sha2,
+                "page_range_spec": "ALL",
+                "color_mode": "BW",
+                "duplex_mode": "SINGLE",
+                "paper_size": "A4",
+                "copies": 1,
+                "download_token": "tok-b",
+            },
+        ],
+    }
+
+    assert (
+        process_claimed_job(
+            api=mock_api_lost,
+            printer=mock_printer_lost,
+            reporter=mock_reporter_lost,
+            job=two_item_job,
+            download_dir=tmp_path / "dl2",
+            preferred_printer=None,
+            render_dpi=72,
+            lock_renew_interval_seconds=0.03,
+        )
+        is False
+    )
+    assert downloaded_b == ["item-a"]  # Never downloaded or printed item-b
+    assert printed_b == ["JOB-RENEW-2"]
+    mock_reporter_lost.report_status.assert_not_called()

@@ -1,7 +1,10 @@
 import json
 import logging
 from pathlib import Path
+import threading
 from typing import Any, Dict, Optional
+
+import httpx
 
 from agent.api_client import BackendApiClient
 from agent.pdf_processor import render_pdf_pages, verify_pdf_file
@@ -9,6 +12,10 @@ from agent.printer_manager import BasePrinterBackend
 from agent.status_reporter import StatusReporter
 
 logger = logging.getLogger("smartprint.agent.receiver")
+
+
+class LockLostError(RuntimeError):
+    """Raised when the agent loses its processing lock while printing a job."""
 
 
 def _load_progress_state(state_path: Path) -> Dict[str, Any]:
@@ -45,6 +52,7 @@ def process_claimed_job(
     preferred_printer: str | None,
     render_dpi: int,
     state_file: Optional[Path] = None,
+    lock_renew_interval_seconds: float = 60.0,
 ) -> bool:
     """Download, validate, render, print, and report status for a single claimed print job."""
     job_id = job["job_id"]
@@ -64,12 +72,47 @@ def process_claimed_job(
     job_key = str(job_id)
     completed_items: Dict[str, Dict[str, str]] = dict(progress_state.get(job_key, {}))
 
+    stop_renew = threading.Event()
+    lock_lost = threading.Event()
+
+    def _renew_lock_worker() -> None:
+        while not stop_renew.wait(lock_renew_interval_seconds):
+            try:
+                res = api.renew_job_lock(job_id=job_id)
+                if isinstance(res, dict) and res.get("lock_lost"):
+                    logger.error("Lock lost indicated for job %s; aborting print.", job_code)
+                    lock_lost.set()
+                    return
+            except httpx.HTTPStatusError as exc:
+                status_code = exc.response.status_code if exc.response is not None else None
+                if status_code in (403, 404, 409):
+                    logger.error(
+                        "Lost processing lock for job %s (HTTP %s); stopping print job.",
+                        job_code,
+                        status_code,
+                    )
+                    lock_lost.set()
+                    return
+                logger.warning("Transient HTTP error renewing lock for job %s: %s", job_code, exc)
+            except Exception as exc:
+                logger.warning("Failed renewing lock for job %s: %s", job_code, exc)
+
+    renew_thread = threading.Thread(
+        target=_renew_lock_worker,
+        name=f"lock-renew-{job_code}",
+        daemon=True,
+    )
+    renew_thread.start()
+
     downloaded_paths: list[Path] = []
     try:
         final_status = "SUBMITTED_TO_SPOOLER"
         messages: list[str] = []
 
         for item in items:
+            if lock_lost.is_set():
+                raise LockLostError(f"Processing lock lost before item {item['item_id']} of job {job_code}.")
+
             item_id = str(item["item_id"])
             if item_id in completed_items:
                 saved_item = completed_items[item_id]
@@ -93,6 +136,9 @@ def process_claimed_job(
             )
             downloaded_paths.append(local_pdf)
 
+            if lock_lost.is_set():
+                raise LockLostError(f"Processing lock lost before rendering item {item_id} of job {job_code}.")
+
             verify_pdf_file(local_pdf, item.get("sha256_hash", ""))
 
             prepared = render_pdf_pages(
@@ -101,6 +147,9 @@ def process_claimed_job(
                 color_mode=item.get("color_mode", "BW"),
                 dpi=render_dpi,
             )
+
+            if lock_lost.is_set():
+                raise LockLostError(f"Processing lock lost before printing item {item_id} of job {job_code}.")
 
             result = printer.print_images(
                 job_code=job_code,
@@ -122,6 +171,9 @@ def process_claimed_job(
             progress_state[job_key] = completed_items
             _save_progress_state(state_path, progress_state)
 
+            if lock_lost.is_set():
+                raise LockLostError(f"Processing lock lost after printing item {item_id} of job {job_code}.")
+
         reporter.report_status(
             job_id=job_id,
             status=final_status,
@@ -130,6 +182,9 @@ def process_claimed_job(
         progress_state.pop(job_key, None)
         _save_progress_state(state_path, progress_state)
         return True
+    except LockLostError as exc:
+        logger.error("Aborting job %s cleanly because lock was lost: %s", job_code, exc)
+        return False
     except Exception as exc:
         logger.exception("Failed processing job %s", job_code)
         reporter.report_failure(
@@ -139,6 +194,8 @@ def process_claimed_job(
         )
         return False
     finally:
+        stop_renew.set()
+        renew_thread.join(timeout=2.0)
         # Remove temporary downloaded PDFs from the local shop PC after spooler submission
         for p in downloaded_paths:
             try:

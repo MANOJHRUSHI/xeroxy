@@ -99,3 +99,8 @@ class BackendApiClient:
         )
         resp.raise_for_status()
         return resp.json()
+
+    def renew_job_lock(self, *, job_id: str) -> Dict[str, Any]:
+        resp = self._client.post(f"/agent/jobs/{job_id}/renew-lock", headers=self._headers())
+        resp.raise_for_status()
+        return resp.json()
