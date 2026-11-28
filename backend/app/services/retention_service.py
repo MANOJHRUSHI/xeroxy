@@ -5,12 +5,19 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.job import PrintJobItem
+from app.models.enums import JobStatus
+from app.models.job import PrintJob, PrintJobItem
 from app.schemas.job import RetentionCleanupResponse
+
+ACTIVE_JOB_STATUSES = (
+    JobStatus.QUEUED,
+    JobStatus.PROCESSING,
+    JobStatus.SUBMITTED_TO_SPOOLER,
+)
 
 
 def cleanup_expired_files(db: Session, *, now: Optional[datetime] = None) -> RetentionCleanupResponse:
-    """Delete expired uploaded customer PDFs from disk and mark file_deleted_at."""
+    """Delete expired uploaded PDFs from disk while preserving files for active print jobs."""
     current_time = now or datetime.now(timezone.utc)
     expired_items = db.scalars(
         select(PrintJobItem).where(
@@ -22,6 +29,13 @@ def cleanup_expired_files(db: Session, *, now: Optional[datetime] = None) -> Ret
     cleaned = 0
     freed_bytes = 0
     for item in expired_items:
+        if item.print_job_id is not None:
+            job_status = db.scalar(
+                select(PrintJob.status).where(PrintJob.id == item.print_job_id)
+            )
+            if job_status in ACTIVE_JOB_STATUSES:
+                continue
+
         path = Path(item.storage_path)
         if path.exists() and path.is_file():
             try:

@@ -202,7 +202,7 @@ def test_retry_handling_and_max_retries(client):
 
 
 def test_file_retention_cleanup_deletes_expired_pdfs(client):
-    _, _, job_id, _ = _register_shop_and_paid_job(client, email="retention@example.com")
+    owner_token, _, job_id, _ = _register_shop_and_paid_job(client, email="retention@example.com")
 
     SessionLocal = get_session_factory()
     with SessionLocal() as db:
@@ -211,8 +211,19 @@ def test_file_retention_cleanup_deletes_expired_pdfs(client):
         pdf_path = Path(item.storage_path)
         assert pdf_path.exists()
 
-        # Simulate expiration in the past
+        # Simulate expiration in the past while job is still QUEUED
         item.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+        db.commit()
+
+        skipped = cleanup_expired_files(db)
+        assert skipped.expired_items_cleaned == 0
+        assert pdf_path.exists()
+
+        # Once job moves to COMPLETED, expired file is deleted
+        job = db.scalar(select(PrintJob).where(PrintJob.id == uuid.UUID(job_id)))
+        from app.models.enums import JobStatus
+
+        job.status = JobStatus.COMPLETED
         db.commit()
 
         result = cleanup_expired_files(db)
