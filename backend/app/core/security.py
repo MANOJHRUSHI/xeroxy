@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
 from typing import Any, Dict, Optional
+import uuid
 
 import bcrypt
 import jwt
@@ -48,18 +49,26 @@ def _create_token(payload: Dict[str, Any], expires_delta: timedelta) -> str:
     return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 
-def create_access_token(user_id: str, role: str, shop_id: Optional[str] = None) -> str:
+def create_access_token(
+    user_id: str, role: str, shop_id: Optional[str] = None, token_version: int = 1
+) -> str:
     settings = get_settings()
-    payload: Dict[str, Any] = {"sub": user_id, "role": role, "type": "access"}
+    payload: Dict[str, Any] = {
+        "sub": user_id,
+        "role": role,
+        "type": "access",
+        "ver": token_version,
+        "jti": uuid.uuid4().hex,
+    }
     if shop_id:
         payload["shop_id"] = shop_id
     return _create_token(payload, timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
 
 
-def create_refresh_token(user_id: str) -> str:
+def create_refresh_token(user_id: str, token_version: int = 1) -> str:
     settings = get_settings()
     return _create_token(
-        {"sub": user_id, "type": "refresh"},
+        {"sub": user_id, "type": "refresh", "ver": token_version, "jti": uuid.uuid4().hex},
         timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
     )
 

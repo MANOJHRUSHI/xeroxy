@@ -234,3 +234,53 @@ def test_password_72_utf8_byte_limit_preserves_existing_logins(client):
         json={"email": "exact72@example.com", "password": "a" * 80},
     )
     assert bad_login.status_code == 401
+
+
+def test_password_change_invalidates_tokens_and_logout_revokes_refresh(client):
+    reg = client.post(
+        "/api/v1/auth/register-customer",
+        json={
+            "full_name": "Token Version User",
+            "email": "tokver@example.com",
+            "mobile": "9123400011",
+            "password": "InitialPassword1!",
+        },
+    )
+    assert reg.status_code == 201
+    old_access = reg.json()["access_token"]
+    old_refresh = reg.json()["refresh_token"]
+
+    # Pre-change tokens work
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {old_access}"}).status_code == 200
+    ref_ok = client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh})
+    assert ref_ok.status_code == 200
+
+    # Password change bumps token_version -> old access and refresh tokens stop working
+    chg = client.post(
+        "/api/v1/auth/change-password",
+        headers={"Authorization": f"Bearer {old_access}"},
+        json={"current_password": "InitialPassword1!", "new_password": "UpdatedPassword2!"},
+    )
+    assert chg.status_code == 200
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {old_access}"}).status_code == 401
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh}).status_code == 401
+
+    # Re-login issues fresh tokens with new version
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "tokver@example.com", "password": "UpdatedPassword2!"},
+    )
+    assert login.status_code == 200
+    new_access = login.json()["access_token"]
+    new_refresh = login.json()["refresh_token"]
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {new_access}"}).status_code == 200
+
+    # Logout revokes refresh token (and current access token)
+    out = client.post(
+        "/api/v1/auth/logout",
+        headers={"Authorization": f"Bearer {new_access}"},
+        json={"refresh_token": new_refresh},
+    )
+    assert out.status_code == 200
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": new_refresh}).status_code == 401
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {new_access}"}).status_code == 401

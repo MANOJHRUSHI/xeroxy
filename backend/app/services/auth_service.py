@@ -93,8 +93,8 @@ def register_customer(db: Session, payload: CustomerRegisterRequest, ip_address:
     db.commit()
     db.refresh(user)
 
-    access = create_access_token(str(user.id), user.role.value)
-    refresh = create_refresh_token(str(user.id))
+    access = create_access_token(str(user.id), user.role.value, token_version=user.token_version)
+    refresh = create_refresh_token(str(user.id), token_version=user.token_version)
     return TokenResponse(
         access_token=access,
         refresh_token=refresh,
@@ -190,8 +190,10 @@ def register_shop_owner(
     db.refresh(user)
     db.refresh(shop)
 
-    access = create_access_token(str(user.id), user.role.value, str(shop.id))
-    refresh = create_refresh_token(str(user.id))
+    access = create_access_token(
+        str(user.id), user.role.value, str(shop.id), token_version=user.token_version
+    )
+    refresh = create_refresh_token(str(user.id), token_version=user.token_version)
     return ShopRegistrationResponse(
         access_token=access,
         refresh_token=refresh,
@@ -237,8 +239,10 @@ def authenticate_user(db: Session, email: str, password: str, ip_address: Option
     )
     db.commit()
 
-    access = create_access_token(str(user.id), user.role.value, str(shop.id) if shop else None)
-    refresh = create_refresh_token(str(user.id))
+    access = create_access_token(
+        str(user.id), user.role.value, str(shop.id) if shop else None, token_version=user.token_version
+    )
+    refresh = create_refresh_token(str(user.id), token_version=user.token_version)
     return TokenResponse(
         access_token=access,
         refresh_token=refresh,

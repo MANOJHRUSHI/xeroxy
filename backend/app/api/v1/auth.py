@@ -1,24 +1,29 @@
+from datetime import datetime, timezone
+from typing import Optional
 import uuid
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import bearer_scheme, get_current_user
 from app.core.rate_limit import limiter
 from app.core.security import (
     create_access_token,
     create_refresh_token,
+    decode_token,
     hash_password,
     verify_password,
 )
 from app.db.session import get_db
-from app.models.user import User
+from app.models.user import RevokedToken, User
 from app.schemas.auth import (
     ChangePasswordRequest,
     CustomerRegisterRequest,
     LoginRequest,
+    LogoutRequest,
     RefreshRequest,
     ShopRegisterRequest,
     ShopRegistrationResponse,
@@ -70,13 +75,30 @@ def login_endpoint(
     return authenticate_user(db, payload.email, payload.password, ip_address=ip)
 
 
+def _revoke_token_if_valid(db: Session, token: str, *, expected_type: str) -> Optional[uuid.UUID]:
+    try:
+        decoded = decode_token(token, expected_type=expected_type)
+        jti = decoded.get("jti")
+        user_id = uuid.UUID(decoded["sub"])
+        exp_ts = decoded.get("exp")
+    except (jwt.PyJWTError, KeyError, ValueError, TypeError):
+        return None
+
+    if jti and not db.scalar(select(RevokedToken.jti).where(RevokedToken.jti == jti)):
+        expires_at = (
+            datetime.fromtimestamp(exp_ts, tz=timezone.utc)
+            if isinstance(exp_ts, (int, float))
+            else datetime.now(timezone.utc)
+        )
+        db.add(RevokedToken(jti=jti, user_id=user_id, expires_at=expires_at))
+    return user_id
+
+
 @router.post("/refresh", response_model=TokenResponse)
 def refresh_endpoint(
     payload: RefreshRequest,
     db: Session = Depends(get_db),
 ):
-    from app.core.security import decode_token
-
     try:
         decoded = decode_token(payload.refresh_token, expected_type="refresh")
         user_id = uuid.UUID(decoded["sub"])
@@ -86,6 +108,13 @@ def refresh_endpoint(
             detail="Invalid or expired refresh token.",
         ) from exc
 
+    jti = decoded.get("jti")
+    if not jti or db.scalar(select(RevokedToken.jti).where(RevokedToken.jti == jti)):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked.",
+        )
+
     user = db.scalar(select(User).where(User.id == user_id, User.is_active.is_(True)))
     if not user:
         raise HTTPException(
@@ -93,12 +122,47 @@ def refresh_endpoint(
             detail="User not found or inactive.",
         )
 
+    if decoded.get("ver") != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been invalidated. Please log in again.",
+        )
+
     shop = resolve_user_shop(db, user)
     return TokenResponse(
-        access_token=create_access_token(str(user.id), user.role.value, str(shop.id) if shop else None),
-        refresh_token=create_refresh_token(str(user.id)),
+        access_token=create_access_token(
+            str(user.id), user.role.value, str(shop.id) if shop else None, token_version=user.token_version
+        ),
+        refresh_token=create_refresh_token(str(user.id), token_version=user.token_version),
         user=build_user_response(db, user),
     )
+
+
+@router.post("/logout", status_code=status.HTTP_200_OK)
+def logout_endpoint(
+    request: Request,
+    payload: Optional[LogoutRequest] = Body(default=None),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+):
+    user_id: Optional[uuid.UUID] = None
+    if credentials and credentials.scheme.lower() == "bearer":
+        user_id = _revoke_token_if_valid(db, credentials.credentials, expected_type="access")
+    if payload and payload.refresh_token:
+        refresh_uid = _revoke_token_if_valid(db, payload.refresh_token, expected_type="refresh")
+        user_id = user_id or refresh_uid
+
+    if user_id is not None:
+        record_audit(
+            db,
+            action="USER_LOGOUT",
+            resource_type="user",
+            resource_id=str(user_id),
+            user_id=user_id,
+            ip_address=request.client.host if request.client else None,
+        )
+    db.commit()
+    return {"message": "Logged out successfully."}
 
 
 @router.post("/change-password", status_code=status.HTTP_200_OK)
@@ -115,6 +179,7 @@ def change_password_endpoint(
         )
 
     current_user.password_hash = hash_password(payload.new_password)
+    current_user.token_version += 1
     record_audit(
         db,
         action="USER_CHANGE_PASSWORD",

@@ -12,7 +12,7 @@ from app.db.session import get_db
 from app.models.device import Device
 from app.models.enums import UserRole
 from app.models.shop import Shop, ShopStaff
-from app.models.user import User
+from app.models.user import RevokedToken, User
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -41,6 +41,19 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User account not found or inactive.",
+        )
+
+    if payload.get("ver") != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been invalidated. Please log in again.",
+        )
+
+    jti = payload.get("jti")
+    if jti and db.scalar(select(RevokedToken.jti).where(RevokedToken.jti == jti)):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked.",
         )
 
     if user.role == UserRole.STAFF:
