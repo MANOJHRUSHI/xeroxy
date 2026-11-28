@@ -1,6 +1,7 @@
+import json
 import logging
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from agent.api_client import BackendApiClient
 from agent.pdf_processor import render_pdf_pages, verify_pdf_file
@@ -8,6 +9,30 @@ from agent.printer_manager import BasePrinterBackend
 from agent.status_reporter import StatusReporter
 
 logger = logging.getLogger("smartprint.agent.receiver")
+
+
+def _load_progress_state(state_path: Path) -> Dict[str, Any]:
+    if not state_path.exists():
+        return {}
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        logger.warning("Ignoring unreadable job progress state file %s", state_path)
+        return {}
+
+
+def _save_progress_state(state_path: Path, state: Dict[str, Any]) -> None:
+    if not state:
+        try:
+            state_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = state_path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    tmp_path.replace(state_path)
 
 
 def process_claimed_job(
@@ -19,6 +44,7 @@ def process_claimed_job(
     download_dir: Path,
     preferred_printer: str | None,
     render_dpi: int,
+    state_file: Optional[Path] = None,
 ) -> bool:
     """Download, validate, render, print, and report status for a single claimed print job."""
     job_id = job["job_id"]
@@ -33,13 +59,31 @@ def process_claimed_job(
         )
         return False
 
+    state_path = state_file or (download_dir / "job_progress.json")
+    progress_state = _load_progress_state(state_path)
+    job_key = str(job_id)
+    completed_items: Dict[str, Dict[str, str]] = dict(progress_state.get(job_key, {}))
+
     downloaded_paths: list[Path] = []
     try:
         final_status = "SUBMITTED_TO_SPOOLER"
         messages: list[str] = []
 
         for item in items:
-            item_id = item["item_id"]
+            item_id = str(item["item_id"])
+            if item_id in completed_items:
+                saved_item = completed_items[item_id]
+                logger.info(
+                    "Skipping already printed item %s for job %s (restored from %s)",
+                    item_id,
+                    job_code,
+                    state_path,
+                )
+                messages.append(saved_item.get("message", f"Item {item_id} already printed."))
+                if saved_item.get("submitted_status") == "NEEDS_MANUAL_CHECK":
+                    final_status = "NEEDS_MANUAL_CHECK"
+                continue
+
             local_pdf = download_dir / f"{job_code}_{item_id}.pdf"
             api.download_item_pdf(
                 job_id=job_id,
@@ -71,11 +115,20 @@ def process_claimed_job(
             if result.submitted_status == "NEEDS_MANUAL_CHECK":
                 final_status = "NEEDS_MANUAL_CHECK"
 
+            completed_items[item_id] = {
+                "submitted_status": result.submitted_status,
+                "message": result.message,
+            }
+            progress_state[job_key] = completed_items
+            _save_progress_state(state_path, progress_state)
+
         reporter.report_status(
             job_id=job_id,
             status=final_status,
             message=" | ".join(messages),
         )
+        progress_state.pop(job_key, None)
+        _save_progress_state(state_path, progress_state)
         return True
     except Exception as exc:
         logger.exception("Failed processing job %s", job_code)

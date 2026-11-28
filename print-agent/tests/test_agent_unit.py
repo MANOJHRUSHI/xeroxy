@@ -155,3 +155,108 @@ def test_windows_spooler_backend_enumeration_and_mocked_gdi(tmp_path, caplog):
         assert mock_dc.EndDoc.called
         assert mock_imagewin.Dib.call_count == 2
         assert any("effective print settings" in r.message.lower() and "copies=3" in r.message for r in caplog.records)
+
+
+def test_multifile_job_partial_failure_skips_completed_items_on_retry(tmp_path):
+    import hashlib
+    from agent.job_receiver import process_claimed_job
+    from agent.printer_manager import PrintExecutionResult
+
+    pdf1 = _make_pdf(tmp_path / "src1.pdf", 1)
+    pdf2 = _make_pdf(tmp_path / "src2.pdf", 2)
+    sha1 = hashlib.sha256(pdf1).hexdigest()
+    sha2 = hashlib.sha256(pdf2).hexdigest()
+    item_blobs = {"item-1": pdf1, "item-2": pdf2}
+
+    downloaded_items = []
+    printed_page_counts = []
+    print_calls = {"count": 0}
+
+    mock_api = MagicMock()
+
+    def fake_download(*, job_id, item_id, download_token, destination):
+        downloaded_items.append(item_id)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(item_blobs[item_id])
+        return destination
+
+    mock_api.download_item_pdf.side_effect = fake_download
+
+    mock_printer = MagicMock()
+
+    def fake_print(*, job_code, printer_name, images, color_mode, duplex_mode, paper_size, copies):
+        print_calls["count"] += 1
+        # Fail once on the second item's first print attempt
+        if print_calls["count"] == 2:
+            raise RuntimeError("Transient printer spooler error")
+        printed_page_counts.append(len(images))
+        return PrintExecutionResult(
+            submitted_status="SUBMITTED_TO_SPOOLER",
+            printer_name="MockPrinter",
+            pages_rendered=len(images),
+            copies=copies,
+            message=f"Printed {len(images)} page(s)",
+            warnings=[],
+        )
+
+    mock_printer.print_images.side_effect = fake_print
+    mock_reporter = MagicMock()
+
+    job_payload = {
+        "job_id": "job-multi-1",
+        "job_code": "JOB-MULTI-1",
+        "items": [
+            {
+                "item_id": "item-1",
+                "sha256_hash": sha1,
+                "page_range_spec": "ALL",
+                "color_mode": "BW",
+                "duplex_mode": "SINGLE",
+                "paper_size": "A4",
+                "copies": 1,
+                "download_token": "tok-1",
+            },
+            {
+                "item_id": "item-2",
+                "sha256_hash": sha2,
+                "page_range_spec": "ALL",
+                "color_mode": "BW",
+                "duplex_mode": "SINGLE",
+                "paper_size": "A4",
+                "copies": 1,
+                "download_token": "tok-2",
+            },
+        ],
+    }
+
+    dl_dir = tmp_path / "downloads"
+    # Attempt 1: item-1 succeeds, item-2 fails
+    first_ok = process_claimed_job(
+        api=mock_api,
+        printer=mock_printer,
+        reporter=mock_reporter,
+        job=job_payload,
+        download_dir=dl_dir,
+        preferred_printer=None,
+        render_dpi=72,
+    )
+    assert first_ok is False
+    mock_reporter.report_failure.assert_called_once()
+    assert (dl_dir / "job_progress.json").exists()
+
+    # Attempt 2 (retry): item-1 is skipped; only item-2 prints
+    second_ok = process_claimed_job(
+        api=mock_api,
+        printer=mock_printer,
+        reporter=mock_reporter,
+        job=job_payload,
+        download_dir=dl_dir,
+        preferred_printer=None,
+        render_dpi=72,
+    )
+    assert second_ok is True
+    mock_reporter.report_status.assert_called_once()
+    # Item 1 downloaded once and printed once; Item 2 downloaded twice, succeeded once
+    assert downloaded_items == ["item-1", "item-2", "item-2"]
+    assert printed_page_counts == [1, 2]
+    assert not (dl_dir / "job_progress.json").exists()
