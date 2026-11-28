@@ -11,12 +11,18 @@ logger = logging.getLogger("smartprint.agent.printer")
 
 try:
     import win32con
+    import win32gui
     import win32print
     import win32ui
     from PIL import ImageWin
 
     WINDOWS_PRINT_AVAILABLE = True
 except ImportError:
+    win32con = None
+    win32gui = None
+    win32print = None
+    win32ui = None
+    ImageWin = None
     WINDOWS_PRINT_AVAILABLE = False
 
 
@@ -181,6 +187,7 @@ class WindowsSpoolerBackend(BasePrinterBackend):
         target = self.resolve_printer(printer_name)
         warnings: List[str] = []
 
+        requested_copies = max(1, int(copies))
         hprinter = win32print.OpenPrinter(target)
         port_name = ""
         try:
@@ -188,8 +195,8 @@ class WindowsSpoolerBackend(BasePrinterBackend):
             port_name = str(info.get("pPortName") or "")
             devmode = info["pDevMode"]
 
-            # Apply requested DEVMODE settings where supported
-            devmode.Copies = max(1, int(copies))
+            # Apply requested DEVMODE settings before creating the printer DC
+            devmode.Copies = requested_copies
             devmode.Fields |= win32con.DM_COPIES
 
             if color_mode.upper() == "BW":
@@ -219,11 +226,28 @@ class WindowsSpoolerBackend(BasePrinterBackend):
         finally:
             win32print.ClosePrinter(hprinter)
 
-        hdc = win32ui.CreateDC()
-        hdc.CreatePrinterDC(target)
+        raw_hdc = win32gui.CreateDC("WINSPOOL", target, devmode)
+        hdc = win32ui.CreateDCFromHandle(raw_hdc)
         try:
             printable_w = hdc.GetDeviceCaps(win32con.HORZRES)
             printable_h = hdc.GetDeviceCaps(win32con.VERTRES)
+
+            logger.info(
+                "Job %s effective print settings: printer=%r color=%s (dmColor=%s) duplex=%s (dmDuplex=%s) "
+                "paper=%s (dmPaperSize=%s) copies=%d pages=%d printable=%dx%d",
+                job_code,
+                target,
+                color_mode.upper(),
+                getattr(devmode, "Color", None),
+                duplex_mode.upper(),
+                getattr(devmode, "Duplex", None),
+                paper_size.upper(),
+                getattr(devmode, "PaperSize", None),
+                requested_copies,
+                len(images),
+                printable_w,
+                printable_h,
+            )
 
             if port_name.upper().startswith("PORTPROMPT"):
                 out_dir = Path("./spool_output")
@@ -233,22 +257,19 @@ class WindowsSpoolerBackend(BasePrinterBackend):
             else:
                 hdc.StartDoc(f"SmartPrint-{job_code}")
             try:
-                # Some drivers ignore devmode.Copies via CreatePrinterDC unless ResetDC is used;
-                # iterating copies explicitly only if driver reports Copies==1 is handled safely by ResetDC,
-                # or looping copies when needed. Here we iterate copies when driver/GDI DC doesn't bind devmode.
-                for _copy_idx in range(max(1, int(copies))):
-                    for img in images:
-                        hdc.StartPage()
-                        img_w, img_h = img.size
-                        scale = min(printable_w / img_w, printable_h / img_h)
-                        draw_w = int(img_w * scale)
-                        draw_h = int(img_h * scale)
-                        offset_x = (printable_w - draw_w) // 2
-                        offset_y = (printable_h - draw_h) // 2
+                # Copies are applied via devmode.Copies above; render document pages once.
+                for img in images:
+                    hdc.StartPage()
+                    img_w, img_h = img.size
+                    scale = min(printable_w / img_w, printable_h / img_h)
+                    draw_w = int(img_w * scale)
+                    draw_h = int(img_h * scale)
+                    offset_x = (printable_w - draw_w) // 2
+                    offset_y = (printable_h - draw_h) // 2
 
-                        dib = ImageWin.Dib(img)
-                        dib.draw(hdc.GetHandleOutput(), (offset_x, offset_y, offset_x + draw_w, offset_y + draw_h))
-                        hdc.EndPage()
+                    dib = ImageWin.Dib(img)
+                    dib.draw(hdc.GetHandleOutput(), (offset_x, offset_y, offset_x + draw_w, offset_y + draw_h))
+                    hdc.EndPage()
                 hdc.EndDoc()
             except Exception:
                 hdc.AbortDoc()

@@ -66,13 +66,31 @@ def test_config_loading_and_override(tmp_path):
     assert cfg.device_code == "DEV-1234"
 
 
-def test_windows_spooler_backend_enumeration_and_mocked_gdi(tmp_path):
-    assert WINDOWS_PRINT_AVAILABLE is True
-    backend = WindowsSpoolerBackend()
-    printers = backend.list_printers()
-    assert isinstance(printers, list)
+def test_windows_spooler_backend_enumeration_and_mocked_gdi(tmp_path, caplog):
+    import logging
+    from types import SimpleNamespace
 
-    # Verify DEVMODE + GDI Spooler call sequence safely using mocks (no physical paper wasted)
+    fake_win32con = SimpleNamespace(
+        PRINTER_ENUM_LOCAL=2,
+        PRINTER_ENUM_CONNECTIONS=4,
+        DC_DUPLEX=7,
+        DC_COLORDEVICE=32,
+        DC_PAPERS=2,
+        DM_COPIES=0x100,
+        DM_COLOR=0x800,
+        DM_DUPLEX=0x1000,
+        DM_PAPERSIZE=0x2,
+        DMCOLOR_MONOCHROME=1,
+        DMCOLOR_COLOR=2,
+        DMDUP_SIMPLEX=1,
+        DMDUP_VERTICAL=2,
+        DMPAPER_A4=9,
+        DMPAPER_A3=8,
+        HORZRES=8,
+        VERTRES=10,
+    )
+
+    # Verify DEVMODE + GDI Spooler call sequence safely using Linux-portable mocks
     pdf_path = tmp_path / "gdi.pdf"
     _make_pdf(pdf_path, 2)
     prepared = render_pdf_pages(pdf_path=pdf_path, page_range_spec="ALL", color_mode="COLOR", dpi=72)
@@ -81,29 +99,59 @@ def test_windows_spooler_backend_enumeration_and_mocked_gdi(tmp_path):
     mock_devmode.Fields = 0
     mock_dc = MagicMock()
     mock_dc.GetDeviceCaps.return_value = 1000
+    mock_win32print = MagicMock()
+    mock_win32print.OpenPrinter.return_value = "HPRINTER"
+    mock_win32print.GetPrinter.return_value = {
+        "pDevMode": mock_devmode,
+        "pPortName": "PORT",
+        "pDriverName": "DRV",
+    }
+    mock_win32print.EnumPrinters.return_value = [(0, "", "Mock HP Printer", "")]
+    mock_win32print.DeviceCapabilities.side_effect = [1, 1, [9, 8]]  # duplex, color, A4+A3
+
+    mock_win32gui = MagicMock()
+    mock_win32gui.CreateDC.return_value = 9999
+
+    mock_win32ui = MagicMock()
+    mock_win32ui.CreateDCFromHandle.return_value = mock_dc
+
+    mock_imagewin = MagicMock()
 
     with (
-        patch("agent.printer_manager.win32print.OpenPrinter", return_value="HPRINTER"),
-        patch("agent.printer_manager.win32print.ClosePrinter"),
-        patch("agent.printer_manager.win32print.GetPrinter", return_value={"pDevMode": mock_devmode, "pPortName": "PORT", "pDriverName": "DRV"}),
-        patch("agent.printer_manager.win32print.EnumPrinters", return_value=[(0, "", "Mock HP Printer", "")]),
-        patch("agent.printer_manager.win32print.DeviceCapabilities", side_effect=[1, 1, [9]]),  # duplex=1, color=1, A4=9
-        patch("agent.printer_manager.win32ui.CreateDC", return_value=mock_dc),
-        patch("agent.printer_manager.ImageWin.Dib") as mock_dib,
+        patch("agent.printer_manager.WINDOWS_PRINT_AVAILABLE", True),
+        patch("agent.printer_manager.win32con", fake_win32con),
+        patch("agent.printer_manager.win32print", mock_win32print),
+        patch("agent.printer_manager.win32gui", mock_win32gui),
+        patch("agent.printer_manager.win32ui", mock_win32ui),
+        patch("agent.printer_manager.ImageWin", mock_imagewin),
+        caplog.at_level(logging.INFO, logger="smartprint.agent.printer"),
     ):
+        backend = WindowsSpoolerBackend()
+        assert backend.list_printers() == ["Mock HP Printer"]
         assert backend.resolve_printer("mock hp printer") == "Mock HP Printer"
+
         res = backend.print_images(
             job_code="JOB-WIN-1",
             printer_name="Mock HP Printer",
             images=prepared.rendered_images,
             color_mode="COLOR",
             duplex_mode="DOUBLE",
-            paper_size="A4",
-            copies=2,
+            paper_size="A3",
+            copies=3,
         )
         assert res.submitted_status == "SUBMITTED_TO_SPOOLER"
+        # Configured DEVMODE passed directly into CreateDC before StartDoc
+        mock_win32gui.CreateDC.assert_called_once_with("WINSPOOL", "Mock HP Printer", mock_devmode)
+        mock_win32ui.CreateDCFromHandle.assert_called_once_with(9999)
+        assert mock_devmode.Copies == 3
+        assert mock_devmode.Color == fake_win32con.DMCOLOR_COLOR
+        assert mock_devmode.Duplex == fake_win32con.DMDUP_VERTICAL
+        assert mock_devmode.PaperSize == fake_win32con.DMPAPER_A3
+
+        # Copies applied in exactly one place (DEVMODE): pages rendered once per job (2 pages, NOT 2*3=6)
         assert mock_dc.StartDoc.called
-        assert mock_dc.StartPage.call_count == 4  # 2 pages x 2 copies
-        assert mock_dc.EndPage.call_count == 4
+        assert mock_dc.StartPage.call_count == 2
+        assert mock_dc.EndPage.call_count == 2
         assert mock_dc.EndDoc.called
-        assert mock_dib.call_count == 4
+        assert mock_imagewin.Dib.call_count == 2
+        assert any("effective print settings" in r.message.lower() and "copies=3" in r.message for r in caplog.records)
