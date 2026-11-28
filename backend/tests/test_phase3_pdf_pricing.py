@@ -139,3 +139,49 @@ def test_page_range_validation_and_price_calculation(client):
     assert q["duplex_or_sided_fee"] == "1.00"
     assert q["copy_handling_fee"] == "1.00"
     assert q["final_amount"] == "62.00"
+
+
+def test_pricing_partial_update_preserves_unset_fields_and_validates(client):
+    shop = _create_shop(client, supports_a3=True)
+    owner_token = shop["access_token"]
+
+    initial = client.put(
+        "/api/v1/owner/pricing",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "bw_per_page": "3.00",
+            "color_per_page": "12.00",
+            "a3_surcharge_per_page": "15.00",
+            "minimum_order_amount": "10.00",
+        },
+    )
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["a3_surcharge_per_page"] == "15.00"
+
+    # Update only bw_per_page; a3_surcharge_per_page and other fields stay intact
+    partial = client.put(
+        "/api/v1/owner/pricing",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={"bw_per_page": "4.50"},
+    )
+    assert partial.status_code == 200, partial.text
+    body = partial.json()
+    assert body["bw_per_page"] == "4.50"
+    assert body["color_per_page"] == "12.00"
+    assert body["a3_surcharge_per_page"] == "15.00"
+    assert body["minimum_order_amount"] == "10.00"
+
+    # Validation still rejects invalid values and explicit nulls
+    bad_min = client.put(
+        "/api/v1/owner/pricing",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={"bw_per_page": "0.01"},
+    )
+    assert bad_min.status_code == 422
+
+    bad_null = client.put(
+        "/api/v1/owner/pricing",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={"bw_per_page": None},
+    )
+    assert bad_null.status_code == 422

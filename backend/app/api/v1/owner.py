@@ -247,7 +247,7 @@ def update_shop_pricing(
         pricing = ShopPricing(shop_id=shop.id)
         db.add(pricing)
 
-    for field, value in payload.model_dump().items():
+    for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(pricing, field, value)
 
     record_audit(

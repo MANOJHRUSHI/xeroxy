@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Optional
 import uuid
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, model_validator
 
 
 class PricingResponse(BaseModel):
@@ -21,14 +21,21 @@ class PricingResponse(BaseModel):
 
 
 class PricingUpdateRequest(BaseModel):
-    bw_per_page: Decimal = Field(..., ge=Decimal("0.10"), le=Decimal("500.00"))
-    color_per_page: Decimal = Field(..., ge=Decimal("0.10"), le=Decimal("1000.00"))
-    single_sided_fee: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=Decimal("200.00"))
-    double_sided_fee: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=Decimal("200.00"))
-    a4_surcharge_per_page: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=Decimal("200.00"))
-    a3_surcharge_per_page: Decimal = Field(default=Decimal("5.00"), ge=Decimal("0.00"), le=Decimal("500.00"))
-    copy_handling_fee: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=Decimal("200.00"))
-    minimum_order_amount: Decimal = Field(default=Decimal("5.00"), ge=Decimal("0.00"), le=Decimal("500.00"))
+    bw_per_page: Optional[Decimal] = Field(default=None, ge=Decimal("0.10"), le=Decimal("500.00"))
+    color_per_page: Optional[Decimal] = Field(default=None, ge=Decimal("0.10"), le=Decimal("1000.00"))
+    single_sided_fee: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"), le=Decimal("200.00"))
+    double_sided_fee: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"), le=Decimal("200.00"))
+    a4_surcharge_per_page: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"), le=Decimal("200.00"))
+    a3_surcharge_per_page: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"), le=Decimal("500.00"))
+    copy_handling_fee: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"), le=Decimal("200.00"))
+    minimum_order_amount: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"), le=Decimal("500.00"))
+
+    @model_validator(mode="after")
+    def reject_explicit_nulls(self) -> "PricingUpdateRequest":
+        for field_name in self.model_fields_set:
+            if getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null.")
+        return self
 
 
 class PublicShopResponse(BaseModel):
