@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
-    UPLOAD_TOKEN_EXPIRE_MINUTES: int = 60
+    UPLOAD_TOKEN_EXPIRE_MINUTES: int = 1440
 
     STORAGE_DIR: str = "./storage"
     MAX_PDF_SIZE_MB: int = 25
@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     @property
     def max_pdf_size_bytes(self) -> int:
         return self.MAX_PDF_SIZE_MB * 1024 * 1024
+
+    @property
+    def upload_token_expire_minutes(self) -> int:
+        return max(self.UPLOAD_TOKEN_EXPIRE_MINUTES, self.FILE_RETENTION_HOURS * 60)
 
 
 @lru_cache

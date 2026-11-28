@@ -185,3 +185,34 @@ def test_pricing_partial_update_preserves_unset_fields_and_validates(client):
         json={"bw_per_page": None},
     )
     assert bad_null.status_code == 422
+
+
+def test_upload_token_lifetime_matches_file_retention(client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.core.config import get_settings
+    from app.core.security import decode_token
+
+    settings = get_settings()
+    assert settings.upload_token_expire_minutes >= settings.FILE_RETENTION_HOURS * 60
+
+    shop = _create_shop(client)
+    resp = client.post(
+        f"/api/v1/customer/shops/{shop['shop_code']}/upload-pdf",
+        files={"file": ("life.pdf", _make_sample_pdf(1), "application/pdf")},
+    )
+    assert resp.status_code == 201, resp.text
+    data = resp.json()
+    decoded = decode_token(data["upload_token"], expected_type="upload")
+    token_exp = datetime.fromtimestamp(decoded["exp"], tz=timezone.utc)
+    file_exp = datetime.fromisoformat(data["expires_at"])
+    if file_exp.tzinfo is None:
+        file_exp = file_exp.replace(tzinfo=timezone.utc)
+    # Token expiry must cover at least the file retention lifetime (allow small clock tolerance)
+    assert token_exp >= file_exp - timedelta(seconds=5)
+
+    # Raising FILE_RETENTION_HOURS raises effective upload token lifetime too
+    monkeypatch.setenv("FILE_RETENTION_HOURS", "48")
+    get_settings.cache_clear()
+    updated_settings = get_settings()
+    assert updated_settings.upload_token_expire_minutes == 48 * 60
+    get_settings.cache_clear()

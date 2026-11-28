@@ -60,7 +60,7 @@ def create_upload_token(upload_id: str, shop_code: str, customer_id: Optional[st
     }
     if customer_id:
         payload["customer_id"] = customer_id
-    return _create_token(payload, timedelta(minutes=settings.UPLOAD_TOKEN_EXPIRE_MINUTES))
+    return _create_token(payload, timedelta(minutes=settings.upload_token_expire_minutes))
 
 
 def create_order_access_token(job_code: str) -> str:
