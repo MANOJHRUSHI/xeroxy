@@ -3,6 +3,7 @@ import uuid
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.security import (
@@ -122,21 +123,44 @@ def register_shop_owner(
     db.add(user)
     db.flush()
 
-    shop_code = _generate_next_shop_code(db)
-    shop = Shop(
-        shop_code=shop_code,
-        owner_id=user.id,
-        name=payload.shop_name.strip(),
-        mobile=payload.mobile.strip(),
-        email=payload.email.lower(),
-        address=payload.address.strip(),
-        is_active=True,
-        supports_a3=payload.supports_a3,
-        supports_color=payload.supports_color,
-        supports_duplex=payload.supports_duplex,
-    )
-    db.add(shop)
-    db.flush()
+    max_attempts = 5
+    tried_codes: set[str] = set()
+    shop: Optional[Shop] = None
+    shop_code = ""
+    for _ in range(max_attempts):
+        candidate = _generate_next_shop_code(db)
+        while candidate in tried_codes and candidate.startswith("SHOP") and candidate[4:].isdigit():
+            candidate = f"SHOP{int(candidate[4:]) + 1}"
+        tried_codes.add(candidate)
+
+        candidate_shop = Shop(
+            shop_code=candidate,
+            owner_id=user.id,
+            name=payload.shop_name.strip(),
+            mobile=payload.mobile.strip(),
+            email=payload.email.lower(),
+            address=payload.address.strip(),
+            is_active=True,
+            supports_a3=payload.supports_a3,
+            supports_color=payload.supports_color,
+            supports_duplex=payload.supports_duplex,
+        )
+        try:
+            with db.begin_nested():
+                db.add(candidate_shop)
+                db.flush()
+            shop = candidate_shop
+            shop_code = candidate
+            break
+        except IntegrityError:
+            continue
+
+    if shop is None:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to allocate a unique shop code right now. Please try again.",
+        )
 
     pricing = ShopPricing(shop_id=shop.id)
     subscription = Subscription(
