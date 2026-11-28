@@ -9,16 +9,30 @@ import jwt
 from app.core.config import get_settings
 
 
+MAX_BCRYPT_PASSWORD_BYTES = 72
+
+
+def validate_password_byte_length(password: str) -> str:
+    """Enforce bcrypt's 72-byte UTF-8 input ceiling without silently truncating."""
+    if len(password.encode("utf-8")) > MAX_BCRYPT_PASSWORD_BYTES:
+        raise ValueError("Password must be at most 72 bytes in UTF-8 encoding.")
+    return password
+
+
 def hash_password(password: str) -> str:
     """Hash a plaintext password using bcrypt."""
+    validate_password_byte_length(password)
     salt = bcrypt.gensalt(rounds=12)
     return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
 
 
 def verify_password(plain_password: str, password_hash: str) -> bool:
     """Verify a plaintext password against a stored bcrypt hash."""
+    encoded = plain_password.encode("utf-8")
+    if len(encoded) > MAX_BCRYPT_PASSWORD_BYTES:
+        return False
     try:
-        return bcrypt.checkpw(plain_password.encode("utf-8"), password_hash.encode("utf-8"))
+        return bcrypt.checkpw(encoded, password_hash.encode("utf-8"))
     except ValueError:
         return False
 

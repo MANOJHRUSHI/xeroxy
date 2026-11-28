@@ -3,7 +3,9 @@ from decimal import Decimal
 from typing import Optional
 import uuid
 
-from pydantic import BaseModel, EmailStr, Field, model_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+
+from app.core.security import validate_password_byte_length
 
 
 class PricingResponse(BaseModel):
@@ -80,7 +82,12 @@ class StaffCreateRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=120)
     email: EmailStr
     mobile: str = Field(..., min_length=8, max_length=20)
-    password: str = Field(..., min_length=8, max_length=128)
+    password: str = Field(..., min_length=8, max_length=72)
+
+    @field_validator("password")
+    @classmethod
+    def check_password_bytes(cls, value: str) -> str:
+        return validate_password_byte_length(value)
 
 
 class StaffResponse(BaseModel):

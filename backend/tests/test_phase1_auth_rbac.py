@@ -193,3 +193,44 @@ def test_expired_or_invalid_token_on_optional_vs_protected_routes(client):
             headers={"Authorization": f"Bearer {bad_token}"},
         )
         assert prot_resp.status_code == 401
+
+
+def test_password_72_utf8_byte_limit_preserves_existing_logins(client):
+    # Multi-byte UTF-8 password (25 emojis = 25 chars < 72 chars, but 100 UTF-8 bytes > 72 bytes)
+    emoji_too_long = "🔑" * 25
+    too_long_reg = client.post(
+        "/api/v1/auth/register-customer",
+        json={
+            "full_name": "Byte Limit User",
+            "email": "bytes@example.com",
+            "mobile": "9123400000",
+            "password": emoji_too_long,
+        },
+    )
+    assert too_long_reg.status_code == 422
+
+    # Valid 72-byte password succeeds and existing users still log in normally
+    valid_72 = "a" * 72
+    ok_reg = client.post(
+        "/api/v1/auth/register-customer",
+        json={
+            "full_name": "Exact 72 User",
+            "email": "exact72@example.com",
+            "mobile": "9123400001",
+            "password": valid_72,
+        },
+    )
+    assert ok_reg.status_code == 201
+
+    ok_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "exact72@example.com", "password": valid_72},
+    )
+    assert ok_login.status_code == 200
+
+    # Oversized password on login fails cleanly with 401 instead of raising ValueError 500
+    bad_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "exact72@example.com", "password": "a" * 80},
+    )
+    assert bad_login.status_code == 401
