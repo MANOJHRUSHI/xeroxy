@@ -18,12 +18,14 @@ from app.schemas.agent import (
     ClaimedJobResponse,
     DeviceRegisterRequest,
     DeviceRegisterResponse,
+    LockRenewResponse,
 )
 from app.services.job_queue_service import (
     claim_next_job_for_device,
     get_claimed_pdf_for_device,
     record_agent_heartbeat,
     register_device_for_shop,
+    renew_job_lock_for_device,
     update_job_status_from_agent,
 )
 
@@ -82,6 +84,15 @@ def download_claimed_pdf(
         media_type="application/pdf",
         filename=original_name,
     )
+
+
+@router.post("/jobs/{job_id}/renew-lock", response_model=LockRenewResponse)
+def renew_job_lock(
+    job_id: uuid.UUID,
+    device: Device = Depends(get_current_device),
+    db: Session = Depends(get_db),
+):
+    return renew_job_lock_for_device(db, device=device, job_id=job_id)
 
 
 @router.post("/jobs/{job_id}/status", response_model=AgentJobStatusUpdateResponse)

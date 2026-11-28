@@ -34,6 +34,7 @@ Interactive OpenAPI/Swagger documentation is served at `/docs` and ReDoc at `/re
 - `POST /agent/heartbeat` (`Device`) — Report online status, selected printer, and available printers.
 - `POST /agent/jobs/claim` (`Device`) — Atomically claim & lock one `QUEUED` job (`204` when empty).
 - `GET /agent/jobs/{job_id}/items/{item_id}/download` (`Device` + `download_token`) — Authenticated PDF download restricted to claiming device.
+- `POST /agent/jobs/{job_id}/renew-lock` (`Device`) — Extend the active `PROCESSING` job lock by 5 minutes (`LOCK_DURATION_MINUTES`); returns `403` if another device holds the lock and `409` if expired or not `PROCESSING`.
 - `POST /agent/jobs/{job_id}/status` (`Device`) — Report `PROCESSING`, `SUBMITTED_TO_SPOOLER`, `COMPLETED`, `FAILED` (with retry support), or `NEEDS_MANUAL_CHECK`.
 
 ### Shop Owner & Staff (`/owner`)

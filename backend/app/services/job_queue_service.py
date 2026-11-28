@@ -26,6 +26,7 @@ from app.schemas.agent import (
     ClaimedJobResponse,
     DeviceRegisterRequest,
     DeviceRegisterResponse,
+    LockRenewResponse,
 )
 from app.schemas.job import (
     ManualJobStatusUpdateRequest,
@@ -310,6 +311,57 @@ def get_claimed_pdf_for_device(
             detail="PDF file missing from storage.",
         )
     return file_path, item.original_filename
+
+
+def renew_job_lock_for_device(
+    db: Session,
+    *,
+    device: Device,
+    job_id: uuid.UUID,
+) -> LockRenewResponse:
+    now = datetime.now(timezone.utc)
+    job = db.scalar(
+        select(PrintJob)
+        .where(PrintJob.id == job_id, PrintJob.shop_id == device.shop_id)
+        .with_for_update()
+    )
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Print job not found.")
+    if job.claimed_by_device_id != device.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the device holding the lock can renew it.",
+        )
+    if job.status != JobStatus.PROCESSING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot renew lock while job status is {job.status.value}.",
+        )
+    if job.lock_expires_at is not None:
+        lock_exp = (
+            job.lock_expires_at.replace(tzinfo=timezone.utc)
+            if job.lock_expires_at.tzinfo is None
+            else job.lock_expires_at
+        )
+        if lock_exp <= now:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Job lock has already expired.",
+            )
+
+    new_expires = now + timedelta(minutes=LOCK_DURATION_MINUTES)
+    job.lock_expires_at = new_expires
+    job.updated_at = now
+    device.last_seen_at = now
+    device.status = DeviceStatus.ONLINE
+    db.commit()
+
+    return LockRenewResponse(
+        job_id=job.id,
+        job_code=job.job_code,
+        status=job.status,
+        lock_expires_at=new_expires,
+    )
 
 
 def update_job_status_from_agent(

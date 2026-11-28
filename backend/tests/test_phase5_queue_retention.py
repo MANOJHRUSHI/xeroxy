@@ -282,3 +282,46 @@ def test_manual_requeue_enforces_retry_cap(client):
     )
     assert blocked.status_code == 400
     assert "maximum retry limit" in blocked.json()["detail"].lower()
+
+
+def test_agent_renew_lock_extends_lock_and_rejects_non_owner(client):
+    owner_token, _, job_id, _ = _register_shop_and_paid_job(
+        client, email="renew_lock@example.com"
+    )
+    dev1 = _register_device(client, owner_token, "Lock Holder")
+    dev2 = _register_device(client, owner_token, "Lock Thief")
+    h1 = {"X-Device-Code": dev1["device_code"], "X-Device-Token": dev1["device_token"]}
+    h2 = {"X-Device-Code": dev2["device_code"], "X-Device-Token": dev2["device_token"]}
+
+    claim = client.post("/api/v1/agent/jobs/claim", headers=h1)
+    assert claim.status_code == 200
+
+    # Non-owner device cannot renew lock
+    steal = client.post(f"/api/v1/agent/jobs/{job_id}/renew-lock", headers=h2)
+    assert steal.status_code == 403
+
+    # Shrink remaining lock window and verify renew-lock extends it back out by LOCK_DURATION_MINUTES
+    SessionLocal = get_session_factory()
+    near_expiry = datetime.now(timezone.utc) + timedelta(seconds=20)
+    with SessionLocal() as db:
+        job = db.scalar(select(PrintJob).where(PrintJob.id == uuid.UUID(job_id)))
+        job.lock_expires_at = near_expiry
+        db.commit()
+
+    renewed = client.post(f"/api/v1/agent/jobs/{job_id}/renew-lock", headers=h1)
+    assert renewed.status_code == 200, renewed.text
+    body = renewed.json()
+    assert body["status"] == "PROCESSING"
+    new_exp = datetime.fromisoformat(body["lock_expires_at"])
+    if new_exp.tzinfo is None:
+        new_exp = new_exp.replace(tzinfo=timezone.utc)
+    assert new_exp > near_expiry + timedelta(minutes=4)
+
+    # Expired lock cannot be renewed
+    with SessionLocal() as db:
+        job = db.scalar(select(PrintJob).where(PrintJob.id == uuid.UUID(job_id)))
+        job.lock_expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+        db.commit()
+
+    expired = client.post(f"/api/v1/agent/jobs/{job_id}/renew-lock", headers=h1)
+    assert expired.status_code == 409

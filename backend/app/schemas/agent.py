@@ -95,3 +95,10 @@ class AgentJobStatusUpdateResponse(BaseModel):
     status: JobStatus
     retry_count: int
     message: str
+
+
+class LockRenewResponse(BaseModel):
+    job_id: uuid.UUID
+    job_code: str
+    status: JobStatus
+    lock_expires_at: datetime
