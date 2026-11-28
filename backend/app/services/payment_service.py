@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 import secrets
 from typing import Optional
 import uuid
@@ -39,6 +40,22 @@ def _generate_code(prefix: str) -> str:
     date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
     rand_part = secrets.token_hex(3).upper()
     return f"{prefix}-{date_part}-{rand_part}"
+
+
+def ensure_upload_not_expired(item: PrintJobItem) -> None:
+    """Reject orders/payments when an uploaded PDF has expired or its file was deleted."""
+    now = datetime.now(timezone.utc)
+    expires_at = item.expires_at
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+    is_expired = expires_at is not None and expires_at <= now
+    is_deleted = item.file_deleted_at is not None or not item.storage_path or not Path(item.storage_path).exists()
+    if is_expired or is_deleted:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="Uploaded file has expired or been deleted. Please re-upload your PDF.",
+        )
 
 
 class BasePaymentService(ABC):
@@ -123,6 +140,7 @@ class DemoPaymentService(BasePaymentService):
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Document does not belong to this shop.",
             )
+        ensure_upload_not_expired(item)
         if item.print_job_id is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -290,11 +308,7 @@ class DemoPaymentService(BasePaymentService):
         # Re-validate total amount from authoritative backend pricing
         recomputed_total = Decimal("0.00")
         for item in items:
-            if item.file_deleted_at is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Uploaded PDF file has expired and cannot be printed.",
-                )
+            ensure_upload_not_expired(item)
             breakdown, _ = calculate_item_price(
                 upload_id=item.id,
                 shop=shop,

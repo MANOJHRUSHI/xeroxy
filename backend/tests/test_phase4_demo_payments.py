@@ -228,3 +228,76 @@ def test_backend_validates_amount_before_confirming_demo_payment(client):
 
     with SessionLocal() as db:
         assert db.scalar(select(func.count(PrintJob.id))) == 0
+
+
+def test_expired_or_deleted_upload_blocked_on_order_create_and_payment(client):
+    from datetime import datetime, timedelta, timezone
+    import uuid
+    from app.models.job import PrintJobItem
+
+    # 1. Expired upload cannot create a new order
+    shop_code, upload_expired = _setup_shop_and_upload(client)
+    SessionLocal = get_session_factory()
+    with SessionLocal() as db:
+        item = db.scalar(select(PrintJobItem).where(PrintJobItem.id == uuid.UUID(upload_expired["upload_id"])))
+        item.expires_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        db.commit()
+
+    create_resp = client.post(
+        f"/api/v1/customer/shops/{shop_code}/orders",
+        json={
+            "upload_id": upload_expired["upload_id"],
+            "upload_token": upload_expired["upload_token"],
+            "page_range_spec": "ALL",
+            "color_mode": "BW",
+            "duplex_mode": "SINGLE",
+            "paper_size": "A4",
+            "copies": 1,
+        },
+    )
+    assert create_resp.status_code == 410
+    assert "re-upload" in create_resp.json()["detail"].lower()
+
+    # 2. Upload that expires or gets file_deleted_at before confirm_payment returns 410
+    upload_2 = client.post(
+        f"/api/v1/customer/shops/{shop_code}/upload-pdf",
+        files={"file": ("doc2.pdf", _make_sample_pdf(3), "application/pdf")},
+    ).json()
+    order_2 = _create_order(client, shop_code, upload_2)
+
+    with SessionLocal() as db:
+        item_2 = db.scalar(select(PrintJobItem).where(PrintJobItem.id == uuid.UUID(upload_2["upload_id"])))
+        item_2.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db.commit()
+
+    pay_expired = client.post(
+        "/api/v1/payments/demo/pay",
+        json={
+            "order_code": order_2["order_code"],
+            "order_access_token": order_2["order_access_token"],
+            "expected_amount": "12.00",
+        },
+    )
+    assert pay_expired.status_code == 410
+    assert "re-upload" in pay_expired.json()["detail"].lower()
+
+    # 3. Also block when file_deleted_at is set even if expires_at is in the future
+    upload_3 = client.post(
+        f"/api/v1/customer/shops/{shop_code}/upload-pdf",
+        files={"file": ("doc3.pdf", _make_sample_pdf(3), "application/pdf")},
+    ).json()
+    order_3 = _create_order(client, shop_code, upload_3)
+    with SessionLocal() as db:
+        item_3 = db.scalar(select(PrintJobItem).where(PrintJobItem.id == uuid.UUID(upload_3["upload_id"])))
+        item_3.file_deleted_at = datetime.now(timezone.utc)
+        db.commit()
+
+    pay_deleted = client.post(
+        "/api/v1/payments/demo/pay",
+        json={
+            "order_code": order_3["order_code"],
+            "order_access_token": order_3["order_access_token"],
+            "expected_amount": "12.00",
+        },
+    )
+    assert pay_deleted.status_code == 410

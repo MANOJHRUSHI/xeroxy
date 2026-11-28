@@ -20,7 +20,7 @@ from app.schemas.customer import (
     PriceCalculationRequest,
 )
 from app.schemas.payment import CreateOrderRequest, CreateOrderResponse, OrderStatusResponse
-from app.services.payment_service import fetch_order_status, get_payment_service
+from app.services.payment_service import ensure_upload_not_expired, fetch_order_status, get_payment_service
 from app.services.pdf_service import validate_and_store_pdf
 from app.services.pricing_service import calculate_item_price
 
@@ -63,11 +63,12 @@ def _verify_upload_access(
         ) from exc
 
     item = db.scalar(select(PrintJobItem).where(PrintJobItem.id == upload_id))
-    if not item or item.file_deleted_at is not None:
+    if not item:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Uploaded document not found or has expired.",
+            detail="Uploaded document not found.",
         )
+    ensure_upload_not_expired(item)
     return item
 
 
