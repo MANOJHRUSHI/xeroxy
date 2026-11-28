@@ -12,6 +12,7 @@ from fastapi import HTTPException, UploadFile, status
 from app.core.config import get_settings
 
 PDF_MAGIC = b"%PDF-"
+UPLOAD_CHUNK_SIZE = 64 * 1024  # 64 KB streaming chunks
 _PAGE_TOKEN_RE = re.compile(r"^\d+(-\d+)?$")
 
 
@@ -33,9 +34,10 @@ def sanitize_filename(name: str) -> str:
 
 
 async def validate_and_store_pdf(upload: UploadFile) -> SavedPdfInfo:
-    """Validate uploaded PDF bytes, inspect page count via PyMuPDF, and store under UUID filename."""
+    """Validate uploaded PDF in streaming chunks, inspect page count via PyMuPDF, and store safely."""
     settings = get_settings()
     settings.uploads_dir.mkdir(parents=True, exist_ok=True)
+    max_bytes = settings.max_pdf_size_bytes
 
     if upload.filename and not upload.filename.lower().endswith(".pdf"):
         raise HTTPException(
@@ -43,50 +45,84 @@ async def validate_and_store_pdf(upload: UploadFile) -> SavedPdfInfo:
             detail="Only PDF files (.pdf) are supported.",
         )
 
-    content = await upload.read()
-    size = len(content)
-    if size == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded PDF file is empty.",
-        )
-    if size > settings.max_pdf_size_bytes:
+    reported_size = getattr(upload, "size", None)
+    if isinstance(reported_size, int) and reported_size > max_bytes:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail=f"PDF exceeds maximum allowed size of {settings.MAX_PDF_SIZE_MB} MB.",
         )
-    if not content.startswith(PDF_MAGIC):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid file signature. File is not a valid PDF.",
-        )
+
+    stored_filename = f"{uuid.uuid4().hex}.pdf"
+    temp_path = settings.uploads_dir / f"{stored_filename}.part"
+    storage_path = settings.uploads_dir / stored_filename
+
+    size = 0
+    hasher = hashlib.sha256()
+    header_buf = b""
+    header_checked = False
 
     try:
-        with fitz.open(stream=content, filetype="pdf") as doc:
-            if doc.is_encrypted:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Password-protected or encrypted PDFs are not supported.",
-                )
-            total_pages = doc.page_count
-            if total_pages < 1:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="PDF contains zero pages.",
-                )
-    except HTTPException:
+        with temp_path.open("wb") as out_file:
+            while True:
+                chunk = await upload.read(UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=f"PDF exceeds maximum allowed size of {settings.MAX_PDF_SIZE_MB} MB.",
+                    )
+                if not header_checked:
+                    header_buf += chunk
+                    if len(header_buf) >= len(PDF_MAGIC):
+                        header_checked = True
+                        if not header_buf.startswith(PDF_MAGIC):
+                            raise HTTPException(
+                                status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="Invalid file signature. File is not a valid PDF.",
+                            )
+                out_file.write(chunk)
+                hasher.update(chunk)
+
+        if size == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded PDF file is empty.",
+            )
+        if not header_buf.startswith(PDF_MAGIC):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid file signature. File is not a valid PDF.",
+            )
+
+        try:
+            with fitz.open(temp_path) as doc:
+                if doc.is_encrypted:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Password-protected or encrypted PDFs are not supported.",
+                    )
+                total_pages = doc.page_count
+                if total_pages < 1:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="PDF contains zero pages.",
+                    )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Corrupted or unreadable PDF document.",
+            ) from exc
+
+        temp_path.replace(storage_path)
+    except Exception:
+        temp_path.unlink(missing_ok=True)
         raise
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Corrupted or unreadable PDF document.",
-        ) from exc
 
-    sha256_hash = hashlib.sha256(content).hexdigest()
-    stored_filename = f"{uuid.uuid4().hex}.pdf"
-    storage_path = settings.uploads_dir / stored_filename
-    storage_path.write_bytes(content)
-
+    sha256_hash = hasher.hexdigest()
     expires_at = datetime.now(timezone.utc) + timedelta(hours=settings.FILE_RETENTION_HOURS)
     return SavedPdfInfo(
         original_filename=sanitize_filename(upload.filename or "document.pdf"),

@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_optional_user, require_roles
+from app.core.config import get_settings
 from app.core.rate_limit import limiter
 from app.core.security import create_upload_token, decode_token
 from app.db.session import get_db
@@ -81,6 +82,20 @@ async def upload_pdf(
     current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
+    settings = get_settings()
+    content_length_hdr = request.headers.get("content-length")
+    if content_length_hdr:
+        try:
+            content_length = int(content_length_hdr)
+        except ValueError:
+            content_length = None
+        # Allow small multipart framing overhead before rejecting strictly via streaming read.
+        if content_length is not None and content_length > settings.max_pdf_size_bytes + 65536:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"PDF exceeds maximum allowed size of {settings.MAX_PDF_SIZE_MB} MB.",
+            )
+
     shop = _get_active_shop_or_404(db, shop_code)
     pdf_info = await validate_and_store_pdf(file)
 

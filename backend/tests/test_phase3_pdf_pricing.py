@@ -216,3 +216,62 @@ def test_upload_token_lifetime_matches_file_retention(client, monkeypatch):
     updated_settings = get_settings()
     assert updated_settings.upload_token_expire_minutes == 48 * 60
     get_settings.cache_clear()
+
+
+def test_upload_rejects_oversized_content_length_and_streams_in_chunks(client, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from app.api.v1 import customer as customer_api
+    from app.core.config import get_settings
+    from app.services.pdf_service import validate_and_store_pdf
+
+    shop = _create_shop(client)
+    shop_code = shop["shop_code"]
+
+    monkeypatch.setenv("MAX_PDF_SIZE_MB", "1")
+    get_settings.cache_clear()
+
+    # 1. Oversized payload rejected before validate_and_store_pdf is called
+    called = {"store": False}
+
+    async def spy_store(upload):
+        called["store"] = True
+        return await validate_and_store_pdf(upload)
+
+    monkeypatch.setattr(customer_api, "validate_and_store_pdf", spy_store)
+
+    big_payload = b"%PDF-1.4\n" + (b"0" * (1024 * 1024 + 128 * 1024))
+    oversized = client.post(
+        f"/api/v1/customer/shops/{shop_code}/upload-pdf",
+        files={"file": ("huge.pdf", big_payload, "application/pdf")},
+    )
+    assert oversized.status_code == 413
+    assert called["store"] is False
+
+    # 2. Streaming chunk reader aborts immediately once max size is exceeded without reading remaining chunks
+    class ChunkedFakeUpload:
+        def __init__(self, chunks):
+            self.filename = "stream.pdf"
+            self.size = None
+            self._chunks = iter(chunks)
+            self.reads = 0
+
+        async def read(self, n=-1):
+            assert n > 0, "validate_and_store_pdf must read in bounded chunks"
+            self.reads += 1
+            return next(self._chunks, b"")
+
+    chunk_512k = b"A" * (512 * 1024)
+    fake_upload = ChunkedFakeUpload(
+        [b"%PDF-1.4\n" + chunk_512k, chunk_512k, chunk_512k, chunk_512k]
+    )
+    try:
+        try:
+            asyncio.run(validate_and_store_pdf(fake_upload))
+            assert False, "Expected 413 HTTPException"
+        except HTTPException as exc:
+            assert exc.status_code == 413
+            # Aborted on the 2nd chunk once 1 MB was exceeded (never read chunks 3 or 4)
+            assert fake_upload.reads == 2
+    finally:
+        get_settings.cache_clear()
