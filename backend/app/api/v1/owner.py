@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import List, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -29,7 +29,11 @@ from app.schemas.shop import (
 )
 from app.services.audit_service import record_audit
 from app.services.auth_service import create_staff_account
-from app.services.job_queue_service import build_job_detail, manual_update_job_status
+from app.services.job_queue_service import (
+    build_job_detail,
+    manual_update_job_status,
+    sweep_stale_spooler_jobs,
+)
 from app.services.qr_service import build_shop_customer_url
 
 router = APIRouter(prefix="/owner", tags=["Shop Owner & Staff"])
@@ -40,6 +44,7 @@ def get_owner_dashboard(
     shop: Shop = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
+    sweep_stale_spooler_jobs(db, shop_id=shop.id, commit=True)
     today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
 
     total_orders = db.scalar(select(func.count(Order.id)).where(Order.shop_id == shop.id)) or 0
@@ -401,6 +406,7 @@ def list_shop_jobs(
     shop: Shop = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ):
+    sweep_stale_spooler_jobs(db, shop_id=shop.id, commit=True)
     stmt = select(PrintJob).where(PrintJob.shop_id == shop.id)
     if status_filter is not None:
         stmt = stmt.where(PrintJob.status == status_filter)
@@ -436,5 +442,28 @@ def update_shop_job_status(
         shop=shop,
         job_id=job_id,
         payload=payload,
+        ip_address=ip,
+    )
+
+
+@router.post("/jobs/{job_id}/complete", response_model=PrintJobDetailResponse)
+def complete_shop_job(
+    request: Request,
+    job_id: uuid.UUID,
+    message: Optional[str] = Body(default=None, embed=True),
+    current_user: User = Depends(require_roles(UserRole.SHOP_OWNER, UserRole.STAFF)),
+    shop: Shop = Depends(get_current_shop),
+    db: Session = Depends(get_db),
+):
+    ip = request.client.host if request.client else None
+    return manual_update_job_status(
+        db,
+        user=current_user,
+        shop=shop,
+        job_id=job_id,
+        payload=ManualJobStatusUpdateRequest(
+            status="COMPLETED",
+            message=message or "Marked completed from shop dashboard.",
+        ),
         ip_address=ip,
     )

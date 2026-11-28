@@ -325,3 +325,81 @@ def test_agent_renew_lock_extends_lock_and_rejects_non_owner(client):
 
     expired = client.post(f"/api/v1/agent/jobs/{job_id}/renew-lock", headers=h1)
     assert expired.status_code == 409
+
+
+def test_spooler_complete_endpoints_and_auto_complete_sweeper(client, monkeypatch):
+    from app.core.config import get_settings
+
+    # 1. Agent /complete endpoint moves SUBMITTED_TO_SPOOLER -> COMPLETED (and rejects non-owner)
+    owner_token, _, job1_id, _ = _register_shop_and_paid_job(client, email="spool_agent@example.com")
+    dev1 = _register_device(client, owner_token, "Spool PC 1")
+    dev2 = _register_device(client, owner_token, "Spool PC 2")
+    h1 = {"X-Device-Code": dev1["device_code"], "X-Device-Token": dev1["device_token"]}
+    h2 = {"X-Device-Code": dev2["device_code"], "X-Device-Token": dev2["device_token"]}
+
+    assert client.post("/api/v1/agent/jobs/claim", headers=h1).status_code == 200
+    assert (
+        client.post(
+            f"/api/v1/agent/jobs/{job1_id}/status",
+            headers=h1,
+            json={"status": "SUBMITTED_TO_SPOOLER", "message": "Sent to printer"},
+        ).status_code
+        == 200
+    )
+    assert client.post(f"/api/v1/agent/jobs/{job1_id}/complete", headers=h2).status_code == 403
+    comp1 = client.post(f"/api/v1/agent/jobs/{job1_id}/complete", headers=h1)
+    assert comp1.status_code == 200, comp1.text
+    assert comp1.json()["status"] == "COMPLETED"
+
+    # 2. Owner /complete endpoint moves SUBMITTED_TO_SPOOLER -> COMPLETED
+    owner2_token, _, job2_id, _ = _register_shop_and_paid_job(client, email="spool_owner@example.com")
+    dev_owner = _register_device(client, owner2_token, "Spool PC Owner")
+    ho = {"X-Device-Code": dev_owner["device_code"], "X-Device-Token": dev_owner["device_token"]}
+    assert client.post("/api/v1/agent/jobs/claim", headers=ho).status_code == 200
+    assert (
+        client.post(
+            f"/api/v1/agent/jobs/{job2_id}/status",
+            headers=ho,
+            json={"status": "SUBMITTED_TO_SPOOLER", "message": "Sent to printer"},
+        ).status_code
+        == 200
+    )
+    comp2 = client.post(
+        f"/api/v1/owner/jobs/{job2_id}/complete",
+        headers={"Authorization": f"Bearer {owner2_token}"},
+    )
+    assert comp2.status_code == 200, comp2.text
+    assert comp2.json()["status"] == "COMPLETED"
+
+    # 3. Sweeper auto-completes SUBMITTED_TO_SPOOLER jobs older than SPOOLER_AUTO_COMPLETE_MINUTES
+    owner3_token, _, job3_id, _ = _register_shop_and_paid_job(client, email="spool_sweep@example.com")
+    dev_sweep = _register_device(client, owner3_token, "Spool Sweep PC")
+    hs = {"X-Device-Code": dev_sweep["device_code"], "X-Device-Token": dev_sweep["device_token"]}
+    assert client.post("/api/v1/agent/jobs/claim", headers=hs).status_code == 200
+    assert (
+        client.post(
+            f"/api/v1/agent/jobs/{job3_id}/status",
+            headers=hs,
+            json={"status": "SUBMITTED_TO_SPOOLER", "message": "Stuck in spooler"},
+        ).status_code
+        == 200
+    )
+
+    monkeypatch.setenv("SPOOLER_AUTO_COMPLETE_MINUTES", "10")
+    get_settings.cache_clear()
+    SessionLocal = get_session_factory()
+    try:
+        with SessionLocal() as db:
+            job3 = db.scalar(select(PrintJob).where(PrintJob.id == uuid.UUID(job3_id)))
+            job3.updated_at = datetime.now(timezone.utc) - timedelta(minutes=11)
+            db.commit()
+
+        jobs_list = client.get(
+            "/api/v1/owner/jobs",
+            headers={"Authorization": f"Bearer {owner3_token}"},
+        )
+        assert jobs_list.status_code == 200
+        assert jobs_list.json()[0]["status"] == "COMPLETED"
+        assert any(log["actor_id"] == "SPOOLER_SWEEPER" for log in jobs_list.json()[0]["logs"])
+    finally:
+        get_settings.cache_clear()

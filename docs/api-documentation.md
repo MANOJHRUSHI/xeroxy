@@ -36,12 +36,13 @@ Interactive OpenAPI/Swagger documentation is served at `/docs` and ReDoc at `/re
 - `GET /agent/jobs/{job_id}/items/{item_id}/download` (`Device` + `download_token`) — Authenticated PDF download restricted to claiming device.
 - `POST /agent/jobs/{job_id}/renew-lock` (`Device`) — Extend the active `PROCESSING` job lock by 5 minutes (`LOCK_DURATION_MINUTES`); returns `403` if another device holds the lock and `409` if expired or not `PROCESSING`.
 - `POST /agent/jobs/{job_id}/status` (`Device`) — Report `PROCESSING`, `SUBMITTED_TO_SPOOLER`, `COMPLETED`, `FAILED` (with retry support), or `NEEDS_MANUAL_CHECK`.
+- `POST /agent/jobs/{job_id}/complete` (`Device`) — Mark a `SUBMITTED_TO_SPOOLER` (or `PROCESSING`) job as `COMPLETED` after spooler output finishes.
 
 ### Shop Owner & Staff (`/owner`)
 - `GET /owner/dashboard` (`SHOP_OWNER`, `STAFF`) — Real-time order, job, revenue, and device metrics.
 - `GET /owner/orders` (`SHOP_OWNER`, `STAFF`) — List shop orders with PDF, payment, and job details.
 - `GET /owner/jobs`, `GET /owner/jobs/{job_id}` (`SHOP_OWNER`, `STAFF`) — View queued/active/completed print jobs and status logs.
-- `PATCH /owner/jobs/{job_id}/status` (`SHOP_OWNER`, `STAFF`) — Permitted manual status updates.
+- `PATCH /owner/jobs/{job_id}/status`, `POST /owner/jobs/{job_id}/complete` (`SHOP_OWNER`, `STAFF`) — Permitted manual status updates and spooler completion confirmation.
 - `GET /owner/devices` (`SHOP_OWNER`, `STAFF`), `PATCH /owner/devices/{device_id}/toggle` (`SHOP_OWNER`).
 - `GET/PUT /owner/shop`, `GET/PUT /owner/pricing`, `GET/POST /owner/staff`, `PATCH /owner/staff/{staff_id}/toggle` (`SHOP_OWNER`).
 

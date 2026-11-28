@@ -1,6 +1,7 @@
+from typing import Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -13,6 +14,7 @@ from app.models.user import User
 from app.schemas.agent import (
     AgentHeartbeatRequest,
     AgentHeartbeatResponse,
+    AgentJobCompleteRequest,
     AgentJobStatusUpdateRequest,
     AgentJobStatusUpdateResponse,
     ClaimedJobResponse,
@@ -22,6 +24,7 @@ from app.schemas.agent import (
 )
 from app.services.job_queue_service import (
     claim_next_job_for_device,
+    complete_job_from_agent,
     get_claimed_pdf_for_device,
     record_agent_heartbeat,
     register_device_for_shop,
@@ -103,3 +106,14 @@ def report_job_status(
     db: Session = Depends(get_db),
 ):
     return update_job_status_from_agent(db, device=device, job_id=job_id, payload=payload)
+
+
+@router.post("/jobs/{job_id}/complete", response_model=AgentJobStatusUpdateResponse)
+def complete_job(
+    job_id: uuid.UUID,
+    payload: Optional[AgentJobCompleteRequest] = Body(default=None),
+    device: Device = Depends(get_current_device),
+    db: Session = Depends(get_db),
+):
+    msg = payload.message if payload else "Print job completed in Windows spooler."
+    return complete_job_from_agent(db, device=device, job_id=job_id, message=msg)

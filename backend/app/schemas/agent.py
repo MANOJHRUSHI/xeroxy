@@ -102,3 +102,7 @@ class LockRenewResponse(BaseModel):
     job_code: str
     status: JobStatus
     lock_expires_at: datetime
+
+
+class AgentJobCompleteRequest(BaseModel):
+    message: str = Field(default="Print job completed in Windows spooler.", max_length=500)

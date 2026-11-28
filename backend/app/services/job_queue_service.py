@@ -172,12 +172,56 @@ def _release_stale_locks(db: Session, *, shop_id: uuid.UUID, now: datetime) -> N
         )
 
 
+def sweep_stale_spooler_jobs(
+    db: Session,
+    *,
+    shop_id: Optional[uuid.UUID] = None,
+    now: Optional[datetime] = None,
+    commit: bool = False,
+) -> int:
+    """Auto-complete SUBMITTED_TO_SPOOLER jobs stuck past SPOOLER_AUTO_COMPLETE_MINUTES."""
+    settings = get_settings()
+    current_time = now or datetime.now(timezone.utc)
+    cutoff = current_time - timedelta(minutes=settings.SPOOLER_AUTO_COMPLETE_MINUTES)
+
+    stmt = select(PrintJob).where(
+        PrintJob.status == JobStatus.SUBMITTED_TO_SPOOLER,
+        PrintJob.updated_at <= cutoff,
+    )
+    if shop_id is not None:
+        stmt = stmt.where(PrintJob.shop_id == shop_id)
+
+    stale_jobs = db.scalars(stmt).all()
+    for job in stale_jobs:
+        job.status = JobStatus.COMPLETED
+        job.locked_at = None
+        job.lock_expires_at = None
+        job.updated_at = current_time
+        db.add(
+            PrintJobLog(
+                print_job_id=job.id,
+                actor_type=ActorType.SYSTEM,
+                actor_id="SPOOLER_SWEEPER",
+                previous_status=JobStatus.SUBMITTED_TO_SPOOLER.value,
+                new_status=JobStatus.COMPLETED.value,
+                message=(
+                    "Auto-completed after remaining in SUBMITTED_TO_SPOOLER for more than "
+                    f"{settings.SPOOLER_AUTO_COMPLETE_MINUTES} minutes."
+                ),
+            )
+        )
+    if commit and stale_jobs:
+        db.commit()
+    return len(stale_jobs)
+
+
 def claim_next_job_for_device(db: Session, *, device: Device) -> Optional[ClaimedJobResponse]:
     now = datetime.now(timezone.utc)
     device.status = DeviceStatus.ONLINE
     device.last_seen_at = now
 
     _release_stale_locks(db, shop_id=device.shop_id, now=now)
+    sweep_stale_spooler_jobs(db, shop_id=device.shop_id, now=now)
 
     candidate = db.scalar(
         select(PrintJob)
@@ -440,6 +484,21 @@ def update_job_status_from_agent(
         status=job.status,
         retry_count=job.retry_count,
         message=log_msg,
+    )
+
+
+def complete_job_from_agent(
+    db: Session,
+    *,
+    device: Device,
+    job_id: uuid.UUID,
+    message: str = "Print job completed in Windows spooler.",
+) -> AgentJobStatusUpdateResponse:
+    return update_job_status_from_agent(
+        db,
+        device=device,
+        job_id=job_id,
+        payload=AgentJobStatusUpdateRequest(status="COMPLETED", message=message),
     )
 
 

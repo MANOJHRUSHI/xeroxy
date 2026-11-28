@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.models.enums import JobStatus
 from app.models.job import PrintJob, PrintJobItem
 from app.schemas.job import RetentionCleanupResponse
+from app.services.job_queue_service import sweep_stale_spooler_jobs
 
 ACTIVE_JOB_STATUSES = (
     JobStatus.QUEUED,
@@ -19,6 +20,7 @@ ACTIVE_JOB_STATUSES = (
 def cleanup_expired_files(db: Session, *, now: Optional[datetime] = None) -> RetentionCleanupResponse:
     """Delete expired uploaded PDFs from disk while preserving files for active print jobs."""
     current_time = now or datetime.now(timezone.utc)
+    sweep_stale_spooler_jobs(db, now=current_time)
     expired_items = db.scalars(
         select(PrintJobItem).where(
             PrintJobItem.expires_at <= current_time,

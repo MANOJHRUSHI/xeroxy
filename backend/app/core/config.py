@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     STORAGE_DIR: str = "./storage"
     MAX_PDF_SIZE_MB: int = 25
     FILE_RETENTION_HOURS: int = 24
+    SPOOLER_AUTO_COMPLETE_MINUTES: int = 15
 
     RATE_LIMIT_ENABLED: bool = True
 
