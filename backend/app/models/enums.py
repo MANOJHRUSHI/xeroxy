@@ -56,6 +56,7 @@ class PaymentStatus(str, enum.Enum):
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
+    REFUND_PENDING = "REFUND_PENDING"
 
 
 class SubscriptionStatus(str, enum.Enum):

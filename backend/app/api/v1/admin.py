@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import List
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -219,12 +219,50 @@ def update_shop_subscription(
 @router.delete("/shops/{shop_id}", status_code=status.HTTP_200_OK)
 def delete_shop(
     shop_id: uuid.UUID,
+    force: bool = Query(default=False),
     admin_user: User = Depends(require_roles(UserRole.SUPER_ADMIN)),
     db: Session = Depends(get_db),
 ):
     shop = db.scalar(select(Shop).where(Shop.id == shop_id))
     if not shop:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shop not found.")
+
+    active_jobs = db.scalars(
+        select(PrintJob).where(
+            PrintJob.shop_id == shop.id,
+            PrintJob.status.in_([JobStatus.QUEUED, JobStatus.PROCESSING]),
+        )
+    ).all()
+    active_job_ids = [j.id for j in active_jobs]
+    active_paid_payments: List[Payment] = []
+    if active_job_ids:
+        active_paid_payments = db.scalars(
+            select(Payment).where(
+                Payment.print_job_id.in_(active_job_ids),
+                Payment.payment_status == PaymentStatus.SUCCESS,
+            )
+        ).all()
+
+    if active_paid_payments and not force:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Cannot delete shop with {len(active_paid_payments)} active QUEUED/PROCESSING paid job(s). "
+                "Re-run with force=true to mark payments REFUND_PENDING and delete the shop."
+            ),
+        )
+
+    refunded_payment_ids: List[str] = []
+    refunded_total = Decimal("0.00")
+    if active_paid_payments:
+        for payment in active_paid_payments:
+            payment.payment_status = PaymentStatus.REFUND_PENDING
+            payment.shop_id = None
+            payment.order_id = None
+            payment.print_job_id = None
+            refunded_payment_ids.append(str(payment.payment_id))
+            refunded_total += payment.amount
+        db.flush()
 
     shop_code = shop.shop_code
     shop_name = shop.name
@@ -274,10 +312,20 @@ def delete_shop(
         resource_type="shop",
         resource_id=str(shop_id),
         user_id=admin_user.id,
-        metadata={"shop_code": shop_code, "name": shop_name},
+        metadata={
+            "shop_code": shop_code,
+            "name": shop_name,
+            "forced": force,
+            "refund_pending_count": len(refunded_payment_ids),
+            "refund_pending_payment_ids": refunded_payment_ids,
+            "refund_pending_total": str(refunded_total),
+        },
     )
     db.commit()
-    return {"message": f"Shop {shop_code} ({shop_name}) removed successfully."}
+    return {
+        "message": f"Shop {shop_code} ({shop_name}) removed successfully.",
+        "refund_pending_count": len(refunded_payment_ids),
+    }
 
 
 @router.get("/devices", response_model=List[AdminDeviceItem])

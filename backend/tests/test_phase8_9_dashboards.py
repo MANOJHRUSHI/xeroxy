@@ -138,10 +138,61 @@ def test_owner_and_super_admin_dashboards(client):
         == 403
     )
 
-    # Super Admin can remove shop cleanly
-    deleted = client.delete(
+    # Deleting a shop with active QUEUED/PROCESSING paid jobs is blocked without force=true
+    blocked_delete = client.delete(
         f"/api/v1/admin/shops/{shop['shop_id']}",
         headers={"Authorization": f"Bearer {admin_token}"},
     )
+    assert blocked_delete.status_code == 409
+
+    # Forced delete marks active paid job payments as REFUND_PENDING and logs in audit log
+    deleted = client.delete(
+        f"/api/v1/admin/shops/{shop['shop_id']}",
+        params={"force": "true"},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
     assert deleted.status_code == 200
+    assert deleted.json()["refund_pending_count"] == 1
     assert client.get("/api/v1/admin/shops", headers={"Authorization": f"Bearer {admin_token}"}).json() == []
+
+    from sqlalchemy import select
+    from app.models.audit import AuditLog
+    from app.models.enums import PaymentStatus
+    from app.models.payment import Payment
+
+    with SessionLocal() as db:
+        refund_payments = db.scalars(
+            select(Payment).where(Payment.payment_status == PaymentStatus.REFUND_PENDING)
+        ).all()
+        assert len(refund_payments) == 1
+        assert refund_payments[0].amount == 10
+
+        delete_log = db.scalar(
+            select(AuditLog).where(AuditLog.action == "ADMIN_SHOP_DELETE")
+        )
+        assert delete_log is not None
+        assert delete_log.metadata_json["forced"] is True
+        assert delete_log.metadata_json["refund_pending_count"] == 1
+        assert str(refund_payments[0].payment_id) in delete_log.metadata_json["refund_pending_payment_ids"]
+
+    # Shop without active QUEUED/PROCESSING paid jobs can be deleted without force=true
+    clean_shop = client.post(
+        "/api/v1/auth/register-shop",
+        json={
+            "shop_name": "Clean Delete Shop",
+            "owner_name": "Ramesh",
+            "mobile": "9876502222",
+            "email": "cleandelete@example.com",
+            "address": "Clean Road",
+            "password": "ShopPassword123!",
+            "supports_a3": False,
+            "supports_color": True,
+            "supports_duplex": True,
+        },
+    ).json()
+    clean_deleted = client.delete(
+        f"/api/v1/admin/shops/{clean_shop['shop_id']}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert clean_deleted.status_code == 200
+    assert clean_deleted.json()["refund_pending_count"] == 0

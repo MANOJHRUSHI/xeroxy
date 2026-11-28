@@ -14,14 +14,14 @@ class Payment(Base, TimestampMixin):
     __tablename__ = "payments"
 
     payment_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    order_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("orders.id", ondelete="CASCADE"), index=True, nullable=False
+    order_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("orders.id", ondelete="SET NULL"), index=True, nullable=True
     )
     print_job_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("print_jobs.id", ondelete="SET NULL"), unique=True, index=True, nullable=True
     )
-    shop_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("shops.id", ondelete="CASCADE"), index=True, nullable=False
+    shop_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("shops.id", ondelete="SET NULL"), index=True, nullable=True
     )
     transaction_id: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True, nullable=True)
     payment_method: Mapped[str] = mapped_column(String(32), default="DEMO_GATEWAY", nullable=False)
