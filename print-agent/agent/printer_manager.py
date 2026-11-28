@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image
 
@@ -55,6 +56,16 @@ class BasePrinterBackend:
         copies: int,
     ) -> PrintExecutionResult:
         raise NotImplementedError
+
+    def wait_for_spooler_completion(
+        self,
+        *,
+        job_code: str,
+        printer_name: Optional[str],
+        timeout_seconds: float = 120.0,
+        poll_interval_seconds: float = 2.0,
+    ) -> Tuple[bool, str]:
+        return False, ""
 
 
 class SimulatedPrinterBackend(BasePrinterBackend):
@@ -290,6 +301,86 @@ class WindowsSpoolerBackend(BasePrinterBackend):
             message=msg,
             warnings=warnings,
         )
+
+    def wait_for_spooler_completion(
+        self,
+        *,
+        job_code: str,
+        printer_name: Optional[str],
+        timeout_seconds: float = 120.0,
+        poll_interval_seconds: float = 2.0,
+    ) -> Tuple[bool, str]:
+        target = self.resolve_printer(printer_name)
+        doc_marker = f"SmartPrint-{job_code}"
+        deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+        interval = max(0.01, float(poll_interval_seconds))
+        error_mask = (
+            getattr(win32print, "JOB_STATUS_ERROR", 0x2)
+            | getattr(win32print, "JOB_STATUS_OFFLINE", 0x20)
+            | getattr(win32print, "JOB_STATUS_PAPEROUT", 0x40)
+            | getattr(win32print, "JOB_STATUS_BLOCKED_DEVQ", 0x200)
+        )
+
+        saw_job = False
+        unseen_polls = 0
+        while True:
+            hprinter = None
+            try:
+                hprinter = win32print.OpenPrinter(target)
+                spool_jobs = win32print.EnumJobs(hprinter, 0, -1, 1) or []
+            except Exception as exc:
+                logger.warning(
+                    "Unable to inspect Windows spooler queue on %r for %s (%s); waiting timeout fallback %.1fs",
+                    target,
+                    job_code,
+                    exc,
+                    max(0.0, deadline - time.monotonic()),
+                )
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+                return (
+                    True,
+                    f"Spooler queue inspection unavailable; auto-completing '{doc_marker}' after timeout.",
+                )
+            finally:
+                if hprinter is not None:
+                    try:
+                        win32print.ClosePrinter(hprinter)
+                    except Exception:
+                        pass
+
+            matching = [
+                j for j in spool_jobs if doc_marker in str(j.get("pDocument") or "")
+            ]
+            if matching:
+                saw_job = True
+                for entry in matching:
+                    if int(entry.get("Status") or 0) & error_mask:
+                        return (
+                            False,
+                            f"Spooler job '{doc_marker}' reported printer error/offline status ({entry.get('Status')}).",
+                        )
+            else:
+                if saw_job:
+                    return (
+                        True,
+                        f"Windows spooler finished printing '{doc_marker}' on '{target}'.",
+                    )
+                unseen_polls += 1
+                if unseen_polls >= 2:
+                    return (
+                        True,
+                        f"Windows spooler queue clear for '{doc_marker}' on '{target}'.",
+                    )
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return (
+                    True,
+                    f"Spooler completion timeout ({timeout_seconds:.1f}s) reached for '{doc_marker}'; marking complete.",
+                )
+            time.sleep(min(interval, remaining))
 
 
 def build_printer_backend(test_mode: bool, simulated_output_dir: Path) -> BasePrinterBackend:

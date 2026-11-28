@@ -18,6 +18,12 @@ class StatusReporter:
             message=message,
         )
 
+    def report_complete(
+        self, *, job_id: str, message: str = "Print job completed in Windows spooler."
+    ) -> None:
+        logger.info("Reporting job %s -> COMPLETED: %s", job_id, message)
+        self.api.complete_job(job_id=job_id, message=message)
+
     def report_failure(self, *, job_id: str, reason: str, retry_requested: bool = True) -> None:
         logger.error("Reporting job %s failure: %s (retry=%s)", job_id, reason, retry_requested)
         try:

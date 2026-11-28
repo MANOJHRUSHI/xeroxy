@@ -15,6 +15,8 @@ class AgentConfig(BaseModel):
     default_printer: Optional[str] = None
     poll_interval_seconds: int = Field(default=5, ge=1, le=300)
     heartbeat_interval_seconds: int = Field(default=30, ge=5, le=600)
+    spooler_poll_interval_seconds: float = Field(default=2.0, ge=0.1, le=60.0)
+    spooler_completion_timeout_seconds: float = Field(default=120.0, ge=1.0, le=3600.0)
     download_dir: Path = Path("./downloads")
     log_dir: Path = Path("./logs")
     simulated_output_dir: Path = Path("./simulated_prints")

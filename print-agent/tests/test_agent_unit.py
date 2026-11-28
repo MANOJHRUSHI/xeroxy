@@ -423,3 +423,113 @@ def test_lock_renewal_runs_periodically_and_stops_printing_when_lock_lost(tmp_pa
     assert downloaded_b == ["item-a"]  # Never downloaded or printed item-b
     assert printed_b == ["JOB-RENEW-2"]
     mock_reporter_lost.report_status.assert_not_called()
+
+
+def test_spooler_completion_polling_and_timeout_fallback(tmp_path):
+    import hashlib
+    from agent.job_receiver import process_claimed_job
+    from agent.printer_manager import PrintExecutionResult
+    from agent.status_reporter import StatusReporter
+
+    # 1. WindowsSpoolerBackend.wait_for_spooler_completion detects job finishing in EnumJobs
+    mock_win32print = MagicMock()
+    mock_win32print.JOB_STATUS_ERROR = 0x2
+    mock_win32print.JOB_STATUS_OFFLINE = 0x20
+    mock_win32print.JOB_STATUS_PAPEROUT = 0x40
+    mock_win32print.JOB_STATUS_BLOCKED_DEVQ = 0x200
+    mock_win32print.OpenPrinter.return_value = "HPRINTER"
+    mock_win32print.EnumPrinters.return_value = [(0, "", "Mock Printer", "")]
+    mock_win32print.EnumJobs.side_effect = [
+        [{"pDocument": "SmartPrint-JOB-SP-1", "Status": 0}],
+        [],
+    ]
+
+    with (
+        patch("agent.printer_manager.WINDOWS_PRINT_AVAILABLE", True),
+        patch("agent.printer_manager.win32print", mock_win32print),
+    ):
+        backend = WindowsSpoolerBackend()
+        ok, msg = backend.wait_for_spooler_completion(
+            job_code="JOB-SP-1",
+            printer_name="Mock Printer",
+            timeout_seconds=2.0,
+            poll_interval_seconds=0.01,
+        )
+        assert ok is True
+        assert "finished" in msg.lower()
+
+        # 2. When EnumJobs fails (cannot detect), falls back cleanly to timeout
+        mock_win32print.EnumJobs.side_effect = RuntimeError("Spooler RPC unavailable")
+        ok_fb, msg_fb = backend.wait_for_spooler_completion(
+            job_code="JOB-SP-2",
+            printer_name="Mock Printer",
+            timeout_seconds=0.03,
+            poll_interval_seconds=0.01,
+        )
+        assert ok_fb is True
+        assert "timeout" in msg_fb.lower()
+
+        # 3. Error flag in spooler stops completion instead of marking COMPLETED
+        mock_win32print.EnumJobs.side_effect = [
+            [{"pDocument": "SmartPrint-JOB-SP-ERR", "Status": 0x2}],
+        ]
+        ok_err, _ = backend.wait_for_spooler_completion(
+            job_code="JOB-SP-ERR",
+            printer_name="Mock Printer",
+            timeout_seconds=0.5,
+            poll_interval_seconds=0.01,
+        )
+        assert ok_err is False
+
+    # 4. process_claimed_job calls complete_job via StatusReporter when spooler confirms completion
+    pdf = _make_pdf(tmp_path / "comp.pdf", 1)
+    sha = hashlib.sha256(pdf).hexdigest()
+    mock_api = MagicMock()
+    mock_api.download_item_pdf.side_effect = (
+        lambda *, job_id, item_id, download_token, destination: (
+            destination.parent.mkdir(parents=True, exist_ok=True),
+            destination.write_bytes(pdf),
+            destination,
+        )[-1]
+    )
+    mock_printer = MagicMock()
+    mock_printer.print_images.return_value = PrintExecutionResult(
+        submitted_status="SUBMITTED_TO_SPOOLER",
+        printer_name="Mock Printer",
+        pages_rendered=1,
+        copies=1,
+        message="Submitted",
+        warnings=[],
+    )
+    mock_printer.wait_for_spooler_completion.return_value = (True, "Spooler finished")
+    reporter = StatusReporter(mock_api)
+
+    assert (
+        process_claimed_job(
+            api=mock_api,
+            printer=mock_printer,
+            reporter=reporter,
+            job={
+                "job_id": "job-comp-1",
+                "job_code": "JOB-COMP-1",
+                "items": [
+                    {
+                        "item_id": "item-c1",
+                        "sha256_hash": sha,
+                        "page_range_spec": "ALL",
+                        "color_mode": "BW",
+                        "duplex_mode": "SINGLE",
+                        "paper_size": "A4",
+                        "copies": 1,
+                        "download_token": "tok-c1",
+                    }
+                ],
+            },
+            download_dir=tmp_path / "dl_comp",
+            preferred_printer="Mock Printer",
+            render_dpi=72,
+        )
+        is True
+    )
+    mock_api.update_job_status.assert_called_once()
+    mock_api.complete_job.assert_called_once_with(job_id="job-comp-1", message="Spooler finished")

@@ -64,7 +64,10 @@ export function OwnerDashboardPage() {
     setError("");
     setNotice("");
     try {
-      const res = await api.patch(`/owner/jobs/${jobId}/status`, { status });
+      const res =
+        status === "COMPLETED"
+          ? await api.post(`/owner/jobs/${jobId}/complete`)
+          : await api.patch(`/owner/jobs/${jobId}/status`, { status });
       setSelectedJob(res.data);
       setNotice(`Job ${res.data.job_code} updated to ${res.data.status}.`);
       await loadAll();
@@ -296,7 +299,25 @@ export function OwnerDashboardPage() {
                     <span className="font-mono font-bold text-slate-900">{j.job_code}</span>
                     <span className="ml-2 text-xs text-slate-500">Retries: {j.retry_count}</span>
                   </div>
-                  <StatusBadge status={j.status} />
+                  <div className="flex items-center gap-2">
+                    {j.status === "SUBMITTED_TO_SPOOLER" && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPendingAction({
+                            jobId: j.id,
+                            status: "COMPLETED",
+                            label: `Mark ${j.job_code} as completed`,
+                          });
+                        }}
+                        className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                      >
+                        Mark as completed
+                      </button>
+                    )}
+                    <StatusBadge status={j.status} />
+                  </div>
                 </div>
                 {j.items?.[0] && (
                   <p className="mt-2 text-sm text-slate-700">
@@ -343,7 +364,7 @@ export function OwnerDashboardPage() {
                       }
                       className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                     >
-                      Mark Completed
+                      Mark as completed
                     </button>
                   )}
                   {(selectedJob.status === "FAILED" || selectedJob.status === "NEEDS_MANUAL_CHECK") && (

@@ -104,3 +104,17 @@ class BackendApiClient:
         resp = self._client.post(f"/agent/jobs/{job_id}/renew-lock", headers=self._headers())
         resp.raise_for_status()
         return resp.json()
+
+    def complete_job(
+        self,
+        *,
+        job_id: str,
+        message: str = "Print job completed in Windows spooler.",
+    ) -> Dict[str, Any]:
+        resp = self._client.post(
+            f"/agent/jobs/{job_id}/complete",
+            headers=self._headers(),
+            json={"message": message},
+        )
+        resp.raise_for_status()
+        return resp.json()

@@ -42,6 +42,8 @@ def run_single_cycle(
         download_dir=config.download_dir,
         preferred_printer=config.default_printer,
         render_dpi=config.render_dpi,
+        spooler_completion_timeout_seconds=config.spooler_completion_timeout_seconds,
+        spooler_poll_interval_seconds=config.spooler_poll_interval_seconds,
     )
 
 

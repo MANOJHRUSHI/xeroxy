@@ -53,6 +53,8 @@ def process_claimed_job(
     render_dpi: int,
     state_file: Optional[Path] = None,
     lock_renew_interval_seconds: float = 60.0,
+    spooler_completion_timeout_seconds: float = 120.0,
+    spooler_poll_interval_seconds: float = 2.0,
 ) -> bool:
     """Download, validate, render, print, and report status for a single claimed print job."""
     job_id = job["job_id"]
@@ -181,6 +183,20 @@ def process_claimed_job(
         )
         progress_state.pop(job_key, None)
         _save_progress_state(state_path, progress_state)
+
+        if final_status == "SUBMITTED_TO_SPOOLER" and hasattr(printer, "wait_for_spooler_completion"):
+            completion = printer.wait_for_spooler_completion(
+                job_code=job_code,
+                printer_name=preferred_printer,
+                timeout_seconds=spooler_completion_timeout_seconds,
+                poll_interval_seconds=spooler_poll_interval_seconds,
+            )
+            if isinstance(completion, tuple) and len(completion) == 2:
+                completed_ok, complete_msg = completion
+                if completed_ok is True:
+                    reporter.report_complete(job_id=job_id, message=complete_msg)
+                elif complete_msg:
+                    logger.warning("Job %s did not complete in spooler: %s", job_code, complete_msg)
         return True
     except LockLostError as exc:
         logger.error("Aborting job %s cleanly because lock was lost: %s", job_code, exc)
