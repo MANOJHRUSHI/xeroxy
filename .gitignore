@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+dist/
+build/
+*.spec
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+.vite/
+
+# Environment & Local Secrets
+.env
+.env.local
+print-agent/config.yaml
+
+# Local Runtime Storage & Logs
+storage/
+logs/
+print-agent/downloads/
+print-agent/simulated_prints/
+print-agent/spool_output/
+*.log
+*.db
+*.sqlite3
+
+# IDE
+.vscode/
+.idea/

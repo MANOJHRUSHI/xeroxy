@@ -1,0 +1,224 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import uuid
+import fitz
+from sqlalchemy import select
+
+from app.db.session import get_session_factory
+from app.models.job import PrintJob, PrintJobItem
+from app.services.retention_service import cleanup_expired_files
+
+
+def _make_sample_pdf(num_pages: int) -> bytes:
+    doc = fitz.open()
+    for i in range(num_pages):
+        page = doc.new_page()
+        page.insert_text((72, 72), f"Queue Test Page {i + 1}")
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _register_shop_and_paid_job(client, *, email: str):
+    shop = client.post(
+        "/api/v1/auth/register-shop",
+        json={
+            "shop_name": "Queue Shop",
+            "owner_name": "Owner",
+            "mobile": "9876543210",
+            "email": email,
+            "address": "Tech Street",
+            "password": "ShopPassword123!",
+            "supports_a3": False,
+            "supports_color": True,
+            "supports_duplex": True,
+        },
+    ).json()
+    shop_code = shop["shop_code"]
+    owner_token = shop["access_token"]
+
+    upload = client.post(
+        f"/api/v1/customer/shops/{shop_code}/upload-pdf",
+        files={"file": ("queue_doc.pdf", _make_sample_pdf(3), "application/pdf")},
+    ).json()
+
+    order = client.post(
+        f"/api/v1/customer/shops/{shop_code}/orders",
+        json={
+            "upload_id": upload["upload_id"],
+            "upload_token": upload["upload_token"],
+            "page_range_spec": "1-3",
+            "color_mode": "BW",
+            "duplex_mode": "SINGLE",
+            "paper_size": "A4",
+            "copies": 1,
+        },
+    ).json()
+
+    pay = client.post(
+        "/api/v1/payments/demo/pay",
+        json={
+            "order_code": order["order_code"],
+            "order_access_token": order["order_access_token"],
+        },
+    ).json()
+    return owner_token, shop_code, pay["job_id"], pay["job_code"]
+
+
+def _register_device(client, owner_token: str, name: str):
+    resp = client.post(
+        "/api/v1/agent/devices/register",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={"name": name, "selected_printer": "HP LaserJet Pro"},
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def test_agent_auth_claim_locking_and_duplicate_print_prevention(client):
+    owner_token, shop_code, job_id, job_code = _register_shop_and_paid_job(
+        client, email="queue_owner1@example.com"
+    )
+    dev1 = _register_device(client, owner_token, "Shop PC 1")
+    dev2 = _register_device(client, owner_token, "Shop PC 2")
+
+    # Bad token rejected
+    bad_hb = client.post(
+        "/api/v1/agent/heartbeat",
+        headers={"X-Device-Code": dev1["device_code"], "X-Device-Token": "wrong-token"},
+        json={"selected_printer": "HP"},
+    )
+    assert bad_hb.status_code == 401
+
+    # Valid heartbeat
+    ok_hb = client.post(
+        "/api/v1/agent/heartbeat",
+        headers={"X-Device-Code": dev1["device_code"], "X-Device-Token": dev1["device_token"]},
+        json={"selected_printer": "HP LaserJet Pro", "printers": ["HP LaserJet Pro", "Microsoft Print to PDF"]},
+    )
+    assert ok_hb.status_code == 200
+    assert ok_hb.json()["status"] == "ONLINE"
+
+    # Device 1 claims the job
+    claim1 = client.post(
+        "/api/v1/agent/jobs/claim",
+        headers={"X-Device-Code": dev1["device_code"], "X-Device-Token": dev1["device_token"]},
+    )
+    assert claim1.status_code == 200, claim1.text
+    claimed = claim1.json()
+    assert claimed["job_code"] == job_code
+    assert claimed["status"] == "PROCESSING"
+    item = claimed["items"][0]
+
+    # Device 2 polling immediately gets 204 No Content (cannot claim same job!)
+    claim2 = client.post(
+        "/api/v1/agent/jobs/claim",
+        headers={"X-Device-Code": dev2["device_code"], "X-Device-Token": dev2["device_token"]},
+    )
+    assert claim2.status_code == 204
+
+    # Device 2 cannot download Device 1's claimed PDF even with the download_token
+    steal_dl = client.get(
+        f"/api/v1/agent/jobs/{job_id}/items/{item['item_id']}/download",
+        params={"download_token": item["download_token"]},
+        headers={"X-Device-Code": dev2["device_code"], "X-Device-Token": dev2["device_token"]},
+    )
+    assert steal_dl.status_code == 403
+
+    # Device 1 downloads valid PDF
+    dl = client.get(
+        f"/api/v1/agent/jobs/{job_id}/items/{item['item_id']}/download",
+        params={"download_token": item["download_token"]},
+        headers={"X-Device-Code": dev1["device_code"], "X-Device-Token": dev1["device_token"]},
+    )
+    assert dl.status_code == 200
+    assert dl.content.startswith(b"%PDF-")
+
+    # Device 1 reports honest SUBMITTED_TO_SPOOLER status
+    spool = client.post(
+        f"/api/v1/agent/jobs/{job_id}/status",
+        headers={"X-Device-Code": dev1["device_code"], "X-Device-Token": dev1["device_token"]},
+        json={"status": "SUBMITTED_TO_SPOOLER", "message": "Sent 3 pages to Windows Print Spooler"},
+    )
+    assert spool.status_code == 200
+    assert spool.json()["status"] == "SUBMITTED_TO_SPOOLER"
+
+    # Owner confirms physical completion manually
+    manual = client.patch(
+        f"/api/v1/owner/jobs/{job_id}/status",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={"status": "COMPLETED", "message": "Confirmed printed on counter"},
+    )
+    assert manual.status_code == 200
+    detail = manual.json()
+    assert detail["status"] == "COMPLETED"
+    assert len(detail["logs"]) >= 3
+
+    # Completed job cannot be re-claimed or re-updated by agent
+    reclaim = client.post(
+        "/api/v1/agent/jobs/claim",
+        headers={"X-Device-Code": dev1["device_code"], "X-Device-Token": dev1["device_token"]},
+    )
+    assert reclaim.status_code == 204
+
+
+def test_retry_handling_and_max_retries(client):
+    owner_token, _, job_id, _ = _register_shop_and_paid_job(
+        client, email="queue_retry@example.com"
+    )
+    dev = _register_device(client, owner_token, "Retry PC")
+    headers = {"X-Device-Code": dev["device_code"], "X-Device-Token": dev["device_token"]}
+
+    for expected_retry in (1, 2, 3):
+        claim = client.post("/api/v1/agent/jobs/claim", headers=headers)
+        assert claim.status_code == 200
+        fail = client.post(
+            f"/api/v1/agent/jobs/{job_id}/status",
+            headers=headers,
+            json={
+                "status": "FAILED",
+                "failure_reason": "Spooler busy",
+                "retry_requested": True,
+            },
+        )
+        assert fail.status_code == 200
+        assert fail.json()["status"] == "QUEUED"
+        assert fail.json()["retry_count"] == expected_retry
+
+    # 4th failure exceeds MAX_RETRIES=3 -> stays FAILED
+    claim4 = client.post("/api/v1/agent/jobs/claim", headers=headers)
+    assert claim4.status_code == 200
+    fail4 = client.post(
+        f"/api/v1/agent/jobs/{job_id}/status",
+        headers=headers,
+        json={
+            "status": "FAILED",
+            "failure_reason": "Printer offline",
+            "retry_requested": True,
+        },
+    )
+    assert fail4.status_code == 200
+    assert fail4.json()["status"] == "FAILED"
+
+
+def test_file_retention_cleanup_deletes_expired_pdfs(client):
+    _, _, job_id, _ = _register_shop_and_paid_job(client, email="retention@example.com")
+
+    SessionLocal = get_session_factory()
+    with SessionLocal() as db:
+        item = db.scalar(select(PrintJobItem).where(PrintJobItem.print_job_id == uuid.UUID(job_id)))
+        assert item is not None
+        pdf_path = Path(item.storage_path)
+        assert pdf_path.exists()
+
+        # Simulate expiration in the past
+        item.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+        db.commit()
+
+        result = cleanup_expired_files(db)
+        assert result.expired_items_cleaned == 1
+        assert result.freed_bytes > 0
+        assert not pdf_path.exists()
+
+        db.refresh(item)
+        assert item.file_deleted_at is not None

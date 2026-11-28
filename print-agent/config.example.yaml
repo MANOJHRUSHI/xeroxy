@@ -1,0 +1,17 @@
+# SmartPrint Local Windows Print Agent Configuration
+# Copy to config.yaml (or download directly from Owner Dashboard -> Printers & Agents).
+# Never commit config.yaml with real device tokens.
+
+# Use http://127.0.0.1:8000/api/v1 for local development, or https://your-domain/api/v1 in production.
+backend_url: "http://127.0.0.1:8000/api/v1"
+device_code: "DEV-XXXXXX"
+device_token: "REPLACE_WITH_DEVICE_TOKEN"
+default_printer: "Microsoft Print to PDF"
+poll_interval_seconds: 5
+heartbeat_interval_seconds: 30
+download_dir: "./downloads"
+log_dir: "./logs"
+simulated_output_dir: "./simulated_prints"
+test_mode: true
+verify_tls: true
+render_dpi: 300

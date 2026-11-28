@@ -1,0 +1,230 @@
+import fitz
+from sqlalchemy import func, select
+
+from app.db.session import get_session_factory
+from app.models.job import Order, PrintJob
+from app.models.payment import Payment
+
+
+def _make_sample_pdf(num_pages: int) -> bytes:
+    doc = fitz.open()
+    for i in range(num_pages):
+        page = doc.new_page()
+        page.insert_text((72, 72), f"Demo Payment Test Page {i + 1}")
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _setup_shop_and_upload(client):
+    shop = client.post(
+        "/api/v1/auth/register-shop",
+        json={
+            "shop_name": "DemoPay Print Shop",
+            "owner_name": "Arjun",
+            "mobile": "9876500000",
+            "email": "demopay_shop@example.com",
+            "address": "MG Road",
+            "password": "ShopPassword123!",
+            "supports_a3": False,
+            "supports_color": True,
+            "supports_duplex": True,
+        },
+    ).json()
+    shop_code = shop["shop_code"]
+
+    upload = client.post(
+        f"/api/v1/customer/shops/{shop_code}/upload-pdf",
+        files={"file": ("notes.pdf", _make_sample_pdf(4), "application/pdf")},
+    ).json()
+    return shop_code, upload
+
+
+def _create_order(client, shop_code: str, upload: dict):
+    resp = client.post(
+        f"/api/v1/customer/shops/{shop_code}/orders",
+        json={
+            "upload_id": upload["upload_id"],
+            "upload_token": upload["upload_token"],
+            "page_range_spec": "1-3",
+            "color_mode": "BW",
+            "duplex_mode": "SINGLE",
+            "paper_size": "A4",
+            "copies": 2,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def test_successful_demo_payment_creates_single_queued_job(client):
+    shop_code, upload = _setup_shop_and_upload(client)
+    order = _create_order(client, shop_code, upload)
+
+    assert order["order_status"] == "PENDING_PAYMENT"
+    assert order["payment_status"] == "PENDING"
+    assert order["payment_mode"] == "DEMO"
+    # 3 pages * 2 copies * 2.00 = 12.00
+    assert order["amount"] == "12.00"
+
+    # Before payment, customer sees no print job yet
+    pre_status = client.get(
+        f"/api/v1/customer/orders/{order['order_code']}",
+        params={"order_access_token": order["order_access_token"]},
+    )
+    assert pre_status.status_code == 200
+    assert pre_status.json()["print_job_created"] is False
+    assert pre_status.json()["payment_status"] == "PENDING"
+
+    pay = client.post(
+        "/api/v1/payments/demo/pay",
+        json={
+            "order_code": order["order_code"],
+            "order_access_token": order["order_access_token"],
+            "expected_amount": "12.00",
+            "payment_method": "DEMO_GATEWAY",
+            "simulate_outcome": "SUCCESS",
+        },
+    )
+    assert pay.status_code == 200, pay.text
+    paid = pay.json()
+    assert paid["payment_status"] == "SUCCESS"
+    assert paid["payment_mode"] == "DEMO"
+    assert paid["transaction_id"].startswith("DEMO-TXN-")
+    assert paid["order_status"] == "PAID"
+    assert paid["print_job_created"] is True
+    assert paid["job_status"] == "QUEUED"
+    assert paid["job_code"].startswith("JOB-")
+
+    # Customer can view payment and print-job status
+    post_status = client.get(
+        f"/api/v1/customer/orders/{order['order_code']}",
+        headers={"X-Order-Token": order["order_access_token"]},
+    )
+    assert post_status.status_code == 200
+    status_data = post_status.json()
+    assert status_data["payment_status"] == "SUCCESS"
+    assert status_data["transaction_id"] == paid["transaction_id"]
+    assert status_data["print_job_created"] is True
+    assert status_data["job_code"] == paid["job_code"]
+    assert status_data["job_status"] == "QUEUED"
+
+    # Repeated payment request must NOT create a duplicate print job
+    duplicate = client.post(
+        "/api/v1/payments/demo/pay",
+        json={
+            "order_code": order["order_code"],
+            "order_access_token": order["order_access_token"],
+            "expected_amount": "12.00",
+        },
+    )
+    assert duplicate.status_code == 409
+
+    SessionLocal = get_session_factory()
+    with SessionLocal() as db:
+        job_count = db.scalar(select(func.count(PrintJob.id)))
+        pay_count = db.scalar(select(func.count(Payment.payment_id)))
+        assert job_count == 1
+        assert pay_count == 1
+
+
+def test_cancelled_demo_payment_creates_no_print_job(client):
+    shop_code, upload = _setup_shop_and_upload(client)
+    order = _create_order(client, shop_code, upload)
+
+    cancel = client.post(
+        "/api/v1/payments/demo/cancel",
+        json={
+            "order_code": order["order_code"],
+            "order_access_token": order["order_access_token"],
+            "reason": "Customer clicked Cancel Order",
+        },
+    )
+    assert cancel.status_code == 200, cancel.text
+    data = cancel.json()
+    assert data["payment_status"] == "CANCELLED"
+    assert data["order_status"] == "CANCELLED"
+    assert data["print_job_created"] is False
+    assert data["job_code"] is None
+
+    # Cannot pay after cancellation
+    pay_after_cancel = client.post(
+        "/api/v1/payments/demo/pay",
+        json={
+            "order_code": order["order_code"],
+            "order_access_token": order["order_access_token"],
+        },
+    )
+    assert pay_after_cancel.status_code == 409
+
+    SessionLocal = get_session_factory()
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(PrintJob.id))) == 0
+
+
+def test_failed_demo_payment_creates_no_print_job(client):
+    shop_code, upload = _setup_shop_and_upload(client)
+    order = _create_order(client, shop_code, upload)
+
+    fail = client.post(
+        "/api/v1/payments/demo/pay",
+        json={
+            "order_code": order["order_code"],
+            "order_access_token": order["order_access_token"],
+            "expected_amount": "12.00",
+            "simulate_outcome": "FAILED",
+        },
+    )
+    assert fail.status_code == 200, fail.text
+    data = fail.json()
+    assert data["payment_status"] == "FAILED"
+    assert data["order_status"] == "FAILED"
+    assert data["print_job_created"] is False
+    assert data["job_code"] is None
+
+    status_resp = client.get(
+        f"/api/v1/customer/orders/{order['order_code']}",
+        params={"order_access_token": order["order_access_token"]},
+    )
+    assert status_resp.status_code == 200
+    assert status_resp.json()["payment_status"] == "FAILED"
+    assert status_resp.json()["print_job_created"] is False
+
+    SessionLocal = get_session_factory()
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(PrintJob.id))) == 0
+
+
+def test_backend_validates_amount_before_confirming_demo_payment(client):
+    shop_code, upload = _setup_shop_and_upload(client)
+    order = _create_order(client, shop_code, upload)
+
+    # Tampered amount from frontend must be rejected
+    bad_amount = client.post(
+        "/api/v1/payments/demo/pay",
+        json={
+            "order_code": order["order_code"],
+            "order_access_token": order["order_access_token"],
+            "expected_amount": "1.00",
+        },
+    )
+    assert bad_amount.status_code == 400
+
+    # Also verify tampered Order.total_amount in DB fails backend recomputation check
+    SessionLocal = get_session_factory()
+    with SessionLocal() as db:
+        db_order = db.scalar(select(Order).where(Order.order_code == order["order_code"]))
+        db_order.total_amount = 1
+        db.commit()
+
+    mismatch = client.post(
+        "/api/v1/payments/demo/pay",
+        json={
+            "order_code": order["order_code"],
+            "order_access_token": order["order_access_token"],
+        },
+    )
+    assert mismatch.status_code == 400
+
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(PrintJob.id))) == 0

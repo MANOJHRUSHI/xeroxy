@@ -1,0 +1,272 @@
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import logging
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from PIL import Image
+
+logger = logging.getLogger("smartprint.agent.printer")
+
+try:
+    import win32con
+    import win32print
+    import win32ui
+    from PIL import ImageWin
+
+    WINDOWS_PRINT_AVAILABLE = True
+except ImportError:
+    WINDOWS_PRINT_AVAILABLE = False
+
+
+@dataclass(frozen=True)
+class PrintExecutionResult:
+    submitted_status: str  # SUBMITTED_TO_SPOOLER or NEEDS_MANUAL_CHECK
+    printer_name: str
+    pages_rendered: int
+    copies: int
+    message: str
+    warnings: List[str]
+
+
+class BasePrinterBackend:
+    def list_printers(self) -> List[str]:
+        raise NotImplementedError
+
+    def get_capabilities(self, printer_name: Optional[str]) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def print_images(
+        self,
+        *,
+        job_code: str,
+        printer_name: Optional[str],
+        images: List[Image.Image],
+        color_mode: str,
+        duplex_mode: str,
+        paper_size: str,
+        copies: int,
+    ) -> PrintExecutionResult:
+        raise NotImplementedError
+
+
+class SimulatedPrinterBackend(BasePrinterBackend):
+    """Test-mode simulator that writes rendered page previews and job receipts without hardware."""
+
+    def __init__(self, output_dir: Path):
+        self.output_dir = output_dir
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def list_printers(self) -> List[str]:
+        return ["Simulated Virtual Printer (A4/A3/Duplex/Color)"]
+
+    def get_capabilities(self, printer_name: Optional[str]) -> Dict[str, Any]:
+        return {
+            "mode": "SIMULATED",
+            "supports_color": True,
+            "supports_duplex": True,
+            "supports_a3": True,
+            "selected_printer": printer_name or self.list_printers()[0],
+        }
+
+    def print_images(
+        self,
+        *,
+        job_code: str,
+        printer_name: Optional[str],
+        images: List[Image.Image],
+        color_mode: str,
+        duplex_mode: str,
+        paper_size: str,
+        copies: int,
+    ) -> PrintExecutionResult:
+        chosen = printer_name or self.list_printers()[0]
+        job_dir = self.output_dir / job_code
+        job_dir.mkdir(parents=True, exist_ok=True)
+
+        for idx, img in enumerate(images, start=1):
+            img.save(job_dir / f"page_{idx}.png", format="PNG")
+
+        receipt = {
+            "job_code": job_code,
+            "printer": chosen,
+            "pages_per_copy": len(images),
+            "copies": copies,
+            "total_impressions": len(images) * copies,
+            "color_mode": color_mode,
+            "duplex_mode": duplex_mode,
+            "paper_size": paper_size,
+            "simulated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        (job_dir / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+        logger.info("Simulated print completed for %s (%d pages x %d copies)", job_code, len(images), copies)
+
+        return PrintExecutionResult(
+            submitted_status="SUBMITTED_TO_SPOOLER",
+            printer_name=chosen,
+            pages_rendered=len(images),
+            copies=copies,
+            message=f"Simulated print output generated ({len(images)} pages x {copies} copies).",
+            warnings=[],
+        )
+
+
+class WindowsSpoolerBackend(BasePrinterBackend):
+    """Windows 10/11 Print Spooler integration using pywin32 GDI + DEVMODE."""
+
+    def __init__(self) -> None:
+        if not WINDOWS_PRINT_AVAILABLE:
+            raise RuntimeError("pywin32 is required for Windows Print Spooler integration.")
+
+    def list_printers(self) -> List[str]:
+        flags = win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS
+        printers = win32print.EnumPrinters(flags)
+        return [p[2] for p in printers]
+
+    def resolve_printer(self, preferred: Optional[str]) -> str:
+        available = self.list_printers()
+        if preferred and preferred in available:
+            return preferred
+        try:
+            default_name = win32print.GetDefaultPrinter()
+            if default_name:
+                return default_name
+        except Exception:
+            pass
+        if available:
+            return available[0]
+        raise RuntimeError("No Windows printers are installed on this machine.")
+
+    def get_capabilities(self, printer_name: Optional[str]) -> Dict[str, Any]:
+        target = self.resolve_printer(printer_name)
+        hprinter = win32print.OpenPrinter(target)
+        try:
+            info = win32print.GetPrinter(hprinter, 2)
+            devmode = info.get("pDevMode")
+            port = info.get("pPortName", "")
+            driver = info.get("pDriverName", "")
+            supports_duplex = bool(win32print.DeviceCapabilities(target, port, win32con.DC_DUPLEX, devmode))
+            supports_color = bool(win32print.DeviceCapabilities(target, port, win32con.DC_COLORDEVICE, devmode))
+            paper_ids = win32print.DeviceCapabilities(target, port, win32con.DC_PAPERS, devmode) or []
+            supports_a3 = win32con.DMPAPER_A3 in paper_ids
+            return {
+                "mode": "WINDOWS_SPOOLER",
+                "printer_name": target,
+                "driver_name": driver,
+                "port_name": port,
+                "supports_duplex": supports_duplex,
+                "supports_color": supports_color,
+                "supports_a3": supports_a3,
+            }
+        finally:
+            win32print.ClosePrinter(hprinter)
+
+    def print_images(
+        self,
+        *,
+        job_code: str,
+        printer_name: Optional[str],
+        images: List[Image.Image],
+        color_mode: str,
+        duplex_mode: str,
+        paper_size: str,
+        copies: int,
+    ) -> PrintExecutionResult:
+        target = self.resolve_printer(printer_name)
+        warnings: List[str] = []
+
+        hprinter = win32print.OpenPrinter(target)
+        port_name = ""
+        try:
+            info = win32print.GetPrinter(hprinter, 2)
+            port_name = str(info.get("pPortName") or "")
+            devmode = info["pDevMode"]
+
+            # Apply requested DEVMODE settings where supported
+            devmode.Copies = max(1, int(copies))
+            devmode.Fields |= win32con.DM_COPIES
+
+            if color_mode.upper() == "BW":
+                devmode.Color = win32con.DMCOLOR_MONOCHROME
+            else:
+                devmode.Color = win32con.DMCOLOR_COLOR
+            devmode.Fields |= win32con.DM_COLOR
+
+            if duplex_mode.upper() == "DOUBLE":
+                devmode.Duplex = win32con.DMDUP_VERTICAL
+            else:
+                devmode.Duplex = win32con.DMDUP_SIMPLEX
+            devmode.Fields |= win32con.DM_DUPLEX
+
+            if paper_size.upper() == "A3":
+                devmode.PaperSize = win32con.DMPAPER_A3
+            else:
+                devmode.PaperSize = win32con.DMPAPER_A4
+            devmode.Fields |= win32con.DM_PAPERSIZE
+
+            # Validate capability support honestly without silently claiming unsupported features
+            caps = self.get_capabilities(target)
+            if paper_size.upper() == "A3" and not caps.get("supports_a3"):
+                warnings.append("Target printer driver did not report A3 paper support.")
+            if duplex_mode.upper() == "DOUBLE" and not caps.get("supports_duplex"):
+                warnings.append("Target printer driver did not report duplex support.")
+        finally:
+            win32print.ClosePrinter(hprinter)
+
+        hdc = win32ui.CreateDC()
+        hdc.CreatePrinterDC(target)
+        try:
+            printable_w = hdc.GetDeviceCaps(win32con.HORZRES)
+            printable_h = hdc.GetDeviceCaps(win32con.VERTRES)
+
+            if port_name.upper().startswith("PORTPROMPT"):
+                out_dir = Path("./spool_output")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                out_file = (out_dir / f"{job_code}.pdf").resolve()
+                hdc.StartDoc(f"SmartPrint-{job_code}", str(out_file))
+            else:
+                hdc.StartDoc(f"SmartPrint-{job_code}")
+            try:
+                # Some drivers ignore devmode.Copies via CreatePrinterDC unless ResetDC is used;
+                # iterating copies explicitly only if driver reports Copies==1 is handled safely by ResetDC,
+                # or looping copies when needed. Here we iterate copies when driver/GDI DC doesn't bind devmode.
+                for _copy_idx in range(max(1, int(copies))):
+                    for img in images:
+                        hdc.StartPage()
+                        img_w, img_h = img.size
+                        scale = min(printable_w / img_w, printable_h / img_h)
+                        draw_w = int(img_w * scale)
+                        draw_h = int(img_h * scale)
+                        offset_x = (printable_w - draw_w) // 2
+                        offset_y = (printable_h - draw_h) // 2
+
+                        dib = ImageWin.Dib(img)
+                        dib.draw(hdc.GetHandleOutput(), (offset_x, offset_y, offset_x + draw_w, offset_y + draw_h))
+                        hdc.EndPage()
+                hdc.EndDoc()
+            except Exception:
+                hdc.AbortDoc()
+                raise
+        finally:
+            hdc.DeleteDC()
+
+        status = "NEEDS_MANUAL_CHECK" if warnings else "SUBMITTED_TO_SPOOLER"
+        msg = (
+            f"Submitted {len(images)} page(s) x {copies} copy/copies to Windows Spooler '{target}'."
+            + (f" Warnings: {'; '.join(warnings)}" if warnings else "")
+        )
+        return PrintExecutionResult(
+            submitted_status=status,
+            printer_name=target,
+            pages_rendered=len(images),
+            copies=copies,
+            message=msg,
+            warnings=warnings,
+        )
+
+
+def build_printer_backend(test_mode: bool, simulated_output_dir: Path) -> BasePrinterBackend:
+    if test_mode:
+        return SimulatedPrinterBackend(simulated_output_dir)
+    return WindowsSpoolerBackend()
