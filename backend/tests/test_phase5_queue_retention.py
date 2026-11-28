@@ -233,3 +233,52 @@ def test_file_retention_cleanup_deletes_expired_pdfs(client):
 
         db.refresh(item)
         assert item.file_deleted_at is not None
+
+
+def test_manual_requeue_enforces_retry_cap(client):
+    owner_token, _, job_id, _ = _register_shop_and_paid_job(
+        client, email="manual_cap@example.com"
+    )
+    dev = _register_device(client, owner_token, "Cap PC")
+    dev_headers = {"X-Device-Code": dev["device_code"], "X-Device-Token": dev["device_token"]}
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    # Exhaust automatic retries (retry_count -> 3, status -> FAILED)
+    for _ in range(4):
+        claim = client.post("/api/v1/agent/jobs/claim", headers=dev_headers)
+        assert claim.status_code == 200
+        fail = client.post(
+            f"/api/v1/agent/jobs/{job_id}/status",
+            headers=dev_headers,
+            json={"status": "FAILED", "failure_reason": "Jam", "retry_requested": True},
+        )
+        assert fail.status_code == 200
+
+    # Owner can manually requeue up to MAX_MANUAL_RETRIES=5 (retries 4 and 5)
+    for expected_retry in (4, 5):
+        requeue = client.patch(
+            f"/api/v1/owner/jobs/{job_id}/status",
+            headers=owner_headers,
+            json={"status": "QUEUED", "message": "Retry from counter"},
+        )
+        assert requeue.status_code == 200, requeue.text
+        assert requeue.json()["retry_count"] == expected_retry
+
+        claim = client.post("/api/v1/agent/jobs/claim", headers=dev_headers)
+        assert claim.status_code == 200
+        fail = client.post(
+            f"/api/v1/agent/jobs/{job_id}/status",
+            headers=dev_headers,
+            json={"status": "FAILED", "failure_reason": "Still failing", "retry_requested": True},
+        )
+        assert fail.status_code == 200
+        assert fail.json()["status"] == "FAILED"
+
+    # Above MAX_MANUAL_RETRIES=5, manual requeue is blocked with 400
+    blocked = client.patch(
+        f"/api/v1/owner/jobs/{job_id}/status",
+        headers=owner_headers,
+        json={"status": "QUEUED", "message": "Should be blocked"},
+    )
+    assert blocked.status_code == 400
+    assert "maximum retry limit" in blocked.json()["detail"].lower()

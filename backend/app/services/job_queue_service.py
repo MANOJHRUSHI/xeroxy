@@ -36,6 +36,7 @@ from app.schemas.job import (
 from app.services.audit_service import record_audit
 
 MAX_RETRIES = 3
+MAX_MANUAL_RETRIES = 5
 LOCK_DURATION_MINUTES = 5
 
 _AGENT_ALLOWED_TRANSITIONS = {
@@ -417,6 +418,11 @@ def manual_update_job_status(
 
     prev_status = job.status
     if target_status == JobStatus.QUEUED:
+        if job.retry_count >= MAX_MANUAL_RETRIES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Job has reached the maximum retry limit ({MAX_MANUAL_RETRIES}) and cannot be requeued.",
+            )
         job.retry_count += 1
         job.claimed_by_device_id = None
         job.locked_at = None
