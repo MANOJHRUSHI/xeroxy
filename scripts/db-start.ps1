@@ -16,6 +16,18 @@ function Test-PortOpen {
     return $false
 }
 
+function Wait-PortOpen {
+    param([string]$HostName = "127.0.0.1", [int]$Port = 5432, [int]$TimeoutSeconds = 10)
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-PortOpen -HostName $HostName -Port $Port) {
+            return $true
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
 if (Test-PortOpen -HostName "127.0.0.1" -Port 5432) {
     Write-Output "PostgreSQL is already running on port 5432."
     exit 0
@@ -39,7 +51,7 @@ if ($pgServices) {
             }
         }
     }
-    if (Test-PortOpen -HostName "127.0.0.1" -Port 5432) {
+    if (Wait-PortOpen -HostName "127.0.0.1" -Port 5432 -TimeoutSeconds 10) {
         Write-Output "PostgreSQL Windows service is running."
         exit 0
     }
@@ -56,12 +68,16 @@ $candidates = @(
 
 foreach ($cand in $candidates) {
     if ((Test-Path $cand.Bin) -and (Test-Path $cand.Data)) {
-        & $cand.Bin -D $cand.Data status 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) {
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & $cand.Bin -D $cand.Data status 2>&1 | Out-Null
+        $statusCode = $LASTEXITCODE
+        if ($statusCode -ne 0) {
             Write-Output "Starting PostgreSQL via $($cand.Bin)..."
             & $cand.Bin -D $cand.Data -l $cand.Log -o "-p 5432" start
         }
-        if (Test-PortOpen -HostName "127.0.0.1" -Port 5432) {
+        $ErrorActionPreference = $prevPref
+        if (Wait-PortOpen -HostName "127.0.0.1" -Port 5432 -TimeoutSeconds 10) {
             Write-Output "PostgreSQL started on port 5432."
             exit 0
         }

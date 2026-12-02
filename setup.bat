@@ -21,65 +21,88 @@ echo ===========================================================================
 echo.
 
 REM ---------------------------------------------------------------------------
-REM 1. Detect Python 3.10+
+REM 1. Detect or Install Python 3.10+
 REM ---------------------------------------------------------------------------
-set "SYS_PY="
-where python >nul 2>&1
-if not errorlevel 1 (
-    python -c "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
-    if not errorlevel 1 set "SYS_PY=python"
-)
+call :detect_python
 if defined SYS_PY goto :python_ok
 
-where py >nul 2>&1
-if not errorlevel 1 (
-    py -3 -c "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
-    if not errorlevel 1 set "SYS_PY=py -3"
-)
-if not defined SYS_PY (
-    echo [ERROR] Python 3.10 or newer was not found on PATH.
+echo [INFO] Python 3.10+ not found. Attempting automatic installation via winget...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\install-prereqs.ps1" -Component python
+if errorlevel 1 (
+    echo [ERROR] Python 3.10 or newer could not be installed automatically.
     echo         Download Python 3.12 from https://www.python.org/downloads/
     echo         and check "Add python.exe to PATH" during installation.
     goto :fail
 )
+call :refresh_path
+call :detect_python
+if not defined SYS_PY (
+    if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" (
+        set "PATH=%LOCALAPPDATA%\Programs\Python\Python312;%LOCALAPPDATA%\Programs\Python\Python312\Scripts;%PATH%"
+        set "SYS_PY=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+    )
+)
+if not defined SYS_PY (
+    echo [ERROR] Python 3.12 was installed, but python.exe is not on PATH yet.
+    echo         Close and reopen your terminal, then re-run setup.bat.
+    goto :fail
+)
+
 :python_ok
-for /f "delims=" %%V in ('%SYS_PY% --version 2^>^&1') do echo [OK] %%V
+for /f "delims=" %%V in ('"%SYS_PY%" --version 2^>^&1') do echo [OK] %%V
 
 REM ---------------------------------------------------------------------------
-REM 2. Detect Node.js and npm
+REM 2. Detect or Install Node.js and npm
 REM ---------------------------------------------------------------------------
-where node >nul 2>&1
+call :detect_node
+if "%NODE_OK%"=="1" goto :node_ok
+
+echo [INFO] Node.js / npm not found. Attempting automatic installation via winget...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\install-prereqs.ps1" -Component node
 if errorlevel 1 (
-    echo [ERROR] Node.js was not found on PATH.
+    echo [ERROR] Node.js was not found and could not be installed automatically.
     echo         Install Node.js 20+ LTS from https://nodejs.org/ and retry setup.bat.
     goto :fail
 )
-where npm.cmd >nul 2>&1
-if errorlevel 1 (
-    echo [ERROR] npm.cmd was not found on PATH. Reinstall Node.js LTS from https://nodejs.org/.
+call :refresh_path
+if exist "C:\Program Files\nodejs\node.exe" set "PATH=C:\Program Files\nodejs;%PATH%"
+call :detect_node
+if not "%NODE_OK%"=="1" (
+    echo [ERROR] Node.js was installed, but node/npm.cmd is not on PATH yet.
+    echo         Close and reopen your terminal, then re-run setup.bat.
     goto :fail
 )
+
+:node_ok
 for /f "delims=" %%V in ('node --version 2^>^&1') do echo [OK] Node.js %%V
 
 REM ---------------------------------------------------------------------------
-REM 3. Check / Start PostgreSQL
+REM 3. Check / Install / Start PostgreSQL 16
 REM ---------------------------------------------------------------------------
 echo.
 echo [Step 1/6] Checking PostgreSQL 16...
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\db-start.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\db-start.ps1" >nul 2>&1
+if not errorlevel 1 (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\db-start.ps1"
+    goto :pg_ok
+)
+
+echo [INFO] PostgreSQL 16 is not running or not installed. Installing/initializing PostgreSQL 16...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\install-prereqs.ps1" -Component postgres
 if errorlevel 1 (
-    echo [ERROR] PostgreSQL is not running and could not be started automatically.
+    echo [ERROR] PostgreSQL 16 could not be installed or started automatically.
     echo         Install PostgreSQL 16 ^(https://www.postgresql.org/download/windows/^)
     echo         or start the PostgreSQL Windows service, then re-run setup.bat.
     goto :fail
 )
+:pg_ok
 
 REM ---------------------------------------------------------------------------
 REM 4. Initialize .env
 REM ---------------------------------------------------------------------------
 echo.
 echo [Step 2/6] Initializing .env configuration...
-%SYS_PY% "%ROOT%scripts\configure_env.py" --init
+"%SYS_PY%" "%ROOT%scripts\configure_env.py" --init
 if errorlevel 1 (
     echo [ERROR] Failed to initialize .env configuration.
     goto :fail
@@ -103,7 +126,7 @@ if errorlevel 1 (
 )
 :create_backend_venv
 if not exist "%BACKEND_PY%" (
-    %SYS_PY% -m venv "%ROOT%backend\.venv"
+    "%SYS_PY%" -m venv "%ROOT%backend\.venv"
     if errorlevel 1 (
         echo [ERROR] Failed to create backend\.venv.
         goto :fail
@@ -140,7 +163,7 @@ if not defined PG_PASS_INPUT (
     echo [ERROR] Setup aborted. Update DATABASE_URL in .env and re-run setup.bat.
     goto :fail
 )
-%SYS_PY% "%ROOT%scripts\configure_env.py" --set-db-password-env PG_PASS_INPUT
+"%SYS_PY%" "%ROOT%scripts\configure_env.py" --set-db-password-env PG_PASS_INPUT
 set "PG_PASS_INPUT="
 if errorlevel 1 goto :fail
 "%BACKEND_PY%" "%ROOT%scripts\bootstrap_db.py" --create-db
@@ -183,7 +206,7 @@ if errorlevel 1 (
 )
 :create_agent_venv
 if not exist "%AGENT_PY%" (
-    %SYS_PY% -m venv "%ROOT%print-agent\.venv"
+    "%SYS_PY%" -m venv "%ROOT%print-agent\.venv"
     if errorlevel 1 (
         echo [ERROR] Failed to create print-agent\.venv.
         goto :fail
@@ -235,6 +258,38 @@ echo     - Local Windows Print Agent ^(when device_token is configured^)
 echo ============================================================================
 echo.
 if "%NON_INTERACTIVE%"=="0" pause
+exit /b 0
+
+:detect_python
+set "SYS_PY="
+where python >nul 2>&1
+if not errorlevel 1 (
+    python -c "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
+    if not errorlevel 1 (
+        for /f "delims=" %%P in ('where python') do if not defined SYS_PY set "SYS_PY=%%P"
+    )
+)
+if defined SYS_PY exit /b 0
+where py >nul 2>&1
+if not errorlevel 1 (
+    py -3 -c "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
+    if not errorlevel 1 (
+        for /f "delims=" %%P in ('py -3 -c "import sys; print(sys.executable)"') do set "SYS_PY=%%P"
+    )
+)
+exit /b 0
+
+:detect_node
+set "NODE_OK=0"
+where node >nul 2>&1
+if errorlevel 1 exit /b 0
+where npm.cmd >nul 2>&1
+if errorlevel 1 exit /b 0
+set "NODE_OK=1"
+exit /b 0
+
+:refresh_path
+for /f "delims=" %%A in ('powershell -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')"') do set "PATH=%%A"
 exit /b 0
 
 :fail

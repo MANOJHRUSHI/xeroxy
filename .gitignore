@@ -23,6 +23,8 @@ print-agent/config.yaml
 # Local Runtime Storage & Logs
 storage/
 logs/
+downloads/
+simulated_prints/
 print-agent/downloads/
 print-agent/simulated_prints/
 print-agent/spool_output/
