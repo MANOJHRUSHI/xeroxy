@@ -23,7 +23,7 @@ export function LoginPage() {
       else if (role === "SUPER_ADMIN") navigate("/admin");
       else navigate("/customer/orders");
     } catch (err) {
-      setError(getApiError(err, "Login failed."));
+      setError(getApiError(err, "Sign in failed. Check your email and password."));
     } finally {
       setSubmitting(false);
     }
@@ -31,51 +31,65 @@ export function LoginPage() {
 
   return (
     <div className="mx-auto max-w-md px-4 py-12">
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
-        <h1 className="text-2xl font-bold text-slate-900">Sign In</h1>
-        <p className="mt-1 text-sm text-slate-600">Access your Shop Dashboard, Staff Portal, Customer Orders, or Admin Console.</p>
+      <div className="sp-enter rounded-xl border border-[#dfdbd0] bg-white p-6 shadow-xs sm:p-8">
+        <h1 className="text-2xl font-bold text-[#14171d]">Sign in to SmartPrint QR</h1>
+        <p className="mt-1.5 text-sm text-[#4b5262]">
+          Access your Shop Dashboard, Staff Portal, Customer Orders, or Admin Console.
+        </p>
 
         {error && (
-          <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">
+          <div
+            role="alert"
+            className="mt-4 rounded-lg border border-[#fecaca] bg-[#fee2e2] px-3.5 py-2.5 text-sm font-medium text-[#991b1b]"
+          >
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700">Email</label>
+            <label htmlFor="login-email" className="block text-sm font-semibold text-[#14171d]">
+              Email Address
+            </label>
             <input
+              id="login-email"
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-none"
+              placeholder="owner@printshop.com"
+              className="mt-1.5 min-h-[44px] w-full rounded-lg border border-[#c8c2b4] bg-white px-3.5 py-2 text-sm text-[#14171d] focus:border-[#0f4c81] focus:outline-none"
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700">Password</label>
+            <label htmlFor="login-password" className="block text-sm font-semibold text-[#14171d]">
+              Password
+            </label>
             <input
+              id="login-password"
               type="password"
               required
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-none"
+              className="mt-1.5 min-h-[44px] w-full rounded-lg border border-[#c8c2b4] bg-white px-3.5 py-2 text-sm text-[#14171d] focus:border-[#0f4c81] focus:outline-none"
             />
           </div>
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+            className="min-h-[46px] w-full rounded-lg bg-[#0f4c81] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#0a3861] disabled:opacity-60"
           >
             {submitting ? "Signing in..." : "Sign In"}
           </button>
         </form>
 
-        <div className="mt-6 flex justify-between text-xs text-slate-600">
-          <Link to="/register-shop" className="font-medium text-blue-600 hover:underline">
-            Register a Shop
+        <div className="mt-6 flex flex-wrap justify-between gap-2 border-t border-[#dfdbd0] pt-4 text-xs text-[#4b5262]">
+          <Link to="/register-shop" className="font-semibold text-[#0f4c81] hover:underline">
+            Register a Print Shop
           </Link>
-          <Link to="/register-customer" className="font-medium text-blue-600 hover:underline">
+          <Link to="/register-customer" className="font-semibold text-[#0f4c81] hover:underline">
             Create Customer Account
           </Link>
         </div>

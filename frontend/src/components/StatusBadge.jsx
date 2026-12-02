@@ -1,28 +1,31 @@
 const COLOR_MAP = {
-  QUEUED: "bg-blue-50 text-blue-700 border-blue-200",
-  PROCESSING: "bg-indigo-50 text-indigo-700 border-indigo-200",
-  SUBMITTED_TO_SPOOLER: "bg-amber-50 text-amber-800 border-amber-200",
-  COMPLETED: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  SUCCESS: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  PAID: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  ACTIVE: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  ONLINE: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  TRIAL: "bg-sky-50 text-sky-700 border-sky-200",
-  PENDING: "bg-slate-100 text-slate-700 border-slate-200",
-  PENDING_PAYMENT: "bg-slate-100 text-slate-700 border-slate-200",
-  PAYMENT_PENDING: "bg-slate-100 text-slate-700 border-slate-200",
-  OFFLINE: "bg-slate-100 text-slate-600 border-slate-200",
-  NEEDS_MANUAL_CHECK: "bg-orange-50 text-orange-800 border-orange-200",
-  FAILED: "bg-rose-50 text-rose-700 border-rose-200",
-  CANCELLED: "bg-rose-50 text-rose-700 border-rose-200",
-  SUSPENDED: "bg-rose-50 text-rose-700 border-rose-200",
-  PAST_DUE: "bg-amber-50 text-amber-800 border-amber-200",
+  QUEUED: "bg-[#eaf1f8] text-[#0f4c81] border-[#bdd3e8]",
+  PROCESSING: "bg-[#e0f2fe] text-[#0369a1] border-[#bae6fd]",
+  SUBMITTED_TO_SPOOLER: "bg-[#fef3c7] text-[#92400e] border-[#fde68a]",
+  COMPLETED: "bg-[#dcfce7] text-[#166534] border-[#bbf7d0]",
+  SUCCESS: "bg-[#dcfce7] text-[#166534] border-[#bbf7d0]",
+  PAID: "bg-[#dcfce7] text-[#166534] border-[#bbf7d0]",
+  ACTIVE: "bg-[#dcfce7] text-[#166534] border-[#bbf7d0]",
+  ONLINE: "bg-[#dcfce7] text-[#166534] border-[#bbf7d0]",
+  TRIAL: "bg-[#e0f2fe] text-[#075985] border-[#bae6fd]",
+  PENDING: "bg-[#ede9df] text-[#4b5262] border-[#dfdbd0]",
+  PENDING_PAYMENT: "bg-[#ede9df] text-[#4b5262] border-[#dfdbd0]",
+  PAYMENT_PENDING: "bg-[#ede9df] text-[#4b5262] border-[#dfdbd0]",
+  OFFLINE: "bg-[#ede9df] text-[#4b5262] border-[#dfdbd0]",
+  NEEDS_MANUAL_CHECK: "bg-[#ffedd5] text-[#9a3412] border-[#fed7aa]",
+  FAILED: "bg-[#fee2e2] text-[#991b1b] border-[#fecaca]",
+  CANCELLED: "bg-[#fee2e2] text-[#991b1b] border-[#fecaca]",
+  SUSPENDED: "bg-[#fee2e2] text-[#991b1b] border-[#fecaca]",
+  PAST_DUE: "bg-[#fef3c7] text-[#92400e] border-[#fde68a]",
+  REFUND_PENDING: "bg-[#fef3c7] text-[#92400e] border-[#fde68a]",
 };
 
 export function StatusBadge({ status }) {
-  const cls = COLOR_MAP[status] || "bg-slate-100 text-slate-700 border-slate-200";
+  const cls = COLOR_MAP[status] || "bg-[#ede9df] text-[#4b5262] border-[#dfdbd0]";
   return (
-    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${cls}`}>
+    <span
+      className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-wide ${cls}`}
+    >
       {String(status || "").replaceAll("_", " ")}
     </span>
   );

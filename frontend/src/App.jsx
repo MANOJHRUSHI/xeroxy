@@ -10,6 +10,7 @@ import { ShopPrintPage } from "./pages/customer/ShopPrintPage";
 import { CustomerOrdersPage } from "./pages/customer/CustomerOrdersPage";
 import { OwnerDashboardPage } from "./pages/owner/OwnerDashboardPage";
 import { AdminDashboardPage } from "./pages/admin/AdminDashboardPage";
+import { NotFoundPage } from "./pages/NotFoundPage";
 
 export function App() {
   return (
@@ -47,6 +48,7 @@ export function App() {
                 </ProtectedRoute>
               }
             />
+            <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </AppLayout>
       </BrowserRouter>

@@ -48,7 +48,11 @@ class Settings(BaseSettings):
 
     @property
     def storage_root(self) -> Path:
-        return Path(self.STORAGE_DIR).resolve()
+        raw = Path(self.STORAGE_DIR)
+        if raw.is_absolute():
+            return raw.resolve()
+        backend_dir = Path(__file__).resolve().parents[2]
+        return (backend_dir / raw).resolve()
 
     @property
     def uploads_dir(self) -> Path:

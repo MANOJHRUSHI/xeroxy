@@ -27,7 +27,16 @@ End-to-end prototype enabling customers to scan a shop's unique QR code, upload 
 
 ## Running the Project
 
-### 1. Start PostgreSQL
+### Quick Start (Windows One-Click)
+1. **First-time setup on a new PC:** Run `setup.bat` (installs Python virtual environments, npm dependencies, creates `.env`, initializes PostgreSQL database & migrations, seeds an initial Super Admin if none exists, and builds the frontend).
+2. **Start the entire system:** Run `start.bat` (starts PostgreSQL, FastAPI Backend on `:8000`, React Frontend on `:5173`, and the Print Agent if `print-agent/config.yaml` is paired; opens `http://localhost:5173`). Use `start.bat --test-mode` to run the Print Agent in simulated mode.
+3. **Stop all services:** Run `stop.bat`.
+
+See [docs/run-procedure.md](docs/run-procedure.md) for the complete step-by-step run, pairing, and troubleshooting procedure.
+
+### Manual Service Commands
+
+#### 1. Start PostgreSQL
 ```powershell
 .\scripts\db-start.ps1
 ```

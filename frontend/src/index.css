@@ -1,1 +1,94 @@
 @import "tailwindcss";
+
+@layer base {
+  :root {
+    --sp-ground: #f6f4ee;
+    --sp-surface: #ffffff;
+    --sp-surface-muted: #ede9df;
+    --sp-ink: #14171d;
+    --sp-ink-muted: #4b5262;
+    --sp-ink-subtle: #6b7280;
+    --sp-border: #dfdbd0;
+    --sp-border-strong: #c8c2b4;
+    --sp-accent: #0f4c81;
+    --sp-accent-hover: #0a3861;
+    --sp-accent-soft: #eaf1f8;
+  }
+
+  html {
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background-color: var(--sp-ground);
+    color: var(--sp-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--sp-ground);
+    color: var(--sp-ink);
+    caret-color: var(--sp-accent);
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  ::selection {
+    background-color: #d6e4f2;
+    color: #0a2540;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--sp-accent);
+    outline-offset: 2px;
+  }
+
+  a {
+    text-underline-offset: 3px;
+  }
+
+  /* Subtle themed scrollbars */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--sp-ground);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--sp-border-strong);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #9c9586;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes sp-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sp-enter {
+  animation: sp-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sp-enter {
+    animation: none;
+  }
+}
